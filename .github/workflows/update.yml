@@ -1,0 +1,42 @@
+name: 台股選股每日更新
+
+on:
+  schedule:
+    # 週一至週五台北時間 18:37（UTC 10:37）盤後更新
+    - cron: '37 10 * * 1-5'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: stock-screener-update
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    steps:
+      - name: 取出 repo
+        uses: actions/checkout@v4
+
+      - name: 設定 Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: 抓資料並產生名單
+        run: node scraper.js
+
+      - name: 提交更新後的資料
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data.json state.json history.json
+          if git diff --cached --quiet; then
+            echo "資料無變化，不需提交"
+          else
+            git commit -m "更新選股資料 $(TZ=Asia/Taipei date '+%Y-%m-%d %H:%M')"
+            git push
+          fi
