@@ -1,0 +1,293 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>台股選股網站</title>
+<style>
+  :root { --bg:#0f1420; --card:#1a2233; --line:#2a3550; --text:#e8edf7; --muted:#93a1bd; --accent:#4da3ff; --up:#ff5a5a; --down:#2ecc71; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:-apple-system,"PingFang TC","Microsoft JhengHei",sans-serif; background:var(--bg); color:var(--text); }
+  header { padding:16px; border-bottom:1px solid var(--line); }
+  h1 { margin:0 0 6px; font-size:22px; }
+  .sub { color:var(--muted); font-size:13px; line-height:1.6; }
+  nav { display:flex; gap:8px; padding:12px 16px 0; flex-wrap:wrap; }
+  nav button, .chip { background:var(--card); color:var(--text); border:1px solid var(--line); border-radius:999px; padding:7px 14px; cursor:pointer; font-size:14px; }
+  nav button.active, .chip.active { background:var(--accent); border-color:var(--accent); color:#fff; }
+  main { padding:16px; max-width:1100px; margin:0 auto; }
+  .toolbar { display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin:12px 0; }
+  .toolbar input { background:var(--card); border:1px solid var(--line); color:var(--text); border-radius:8px; padding:7px 10px; width:110px; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(240px,1fr)); gap:12px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:14px; }
+  .card .code { color:var(--muted); font-size:13px; }
+  .card .name { font-size:18px; font-weight:700; }
+  .card .meta { color:var(--muted); font-size:13px; margin:4px 0; line-height:1.7; }
+  .score { float:right; background:var(--accent); color:#fff; border-radius:8px; padding:2px 10px; font-weight:700; }
+  .up { color:var(--up); } .down { color:var(--down); }
+  table { width:100%; border-collapse:collapse; font-size:14px; }
+  th, td { border-bottom:1px solid var(--line); padding:8px 6px; text-align:left; white-space:nowrap; }
+  .tablewrap { overflow-x:auto; }
+  details { margin-top:8px; font-size:13px; color:var(--muted); }
+  details summary { cursor:pointer; color:var(--accent); }
+  .bar { display:flex; align-items:center; gap:8px; margin:3px 0; }
+  .bar span:first-child { width:76px; }
+  .bar .track { flex:1; background:#0b0f18; border-radius:4px; height:8px; }
+  .bar .fill { background:var(--accent); height:8px; border-radius:4px; }
+  .warn { background:#3a2b12; border:1px solid #8a6d2f; color:#ffd98a; border-radius:10px; padding:12px; margin:12px 0; font-size:14px; line-height:1.7; }
+  .error { background:#3a1616; border:1px solid #8a2f2f; color:#ffb3b3; border-radius:10px; padding:16px; line-height:1.8; }
+  .muted { color:var(--muted); font-size:13px; line-height:1.7; }
+  h2 { font-size:18px; margin:22px 0 10px; }
+  .statgrid { display:grid; grid-template-columns:repeat(auto-fill,minmax(150px,1fr)); gap:12px; }
+  .stat { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:12px; }
+  .stat .v { font-size:20px; font-weight:700; }
+  .stat .k { color:var(--muted); font-size:13px; }
+  button.small { background:transparent; border:1px solid var(--line); color:var(--accent); border-radius:8px; padding:4px 10px; cursor:pointer; }
+  #klineBox { margin-top:16px; }
+  canvas { width:100%; height:320px; background:var(--card); border:1px solid var(--line); border-radius:12px; }
+  footer { padding:20px 16px 40px; color:var(--muted); font-size:13px; line-height:1.8; max-width:1100px; margin:0 auto; }
+</style>
+</head>
+<body>
+<header>
+  <h1>台股選股網站</h1>
+  <div class="sub" id="freshness">資料載入中…</div>
+</header>
+<nav id="tabs">
+  <button data-tab="today" class="active">今日名單</button>
+  <button data-tab="scoreboard">成績單</button>
+  <button data-tab="backtest">回測</button>
+  <button data-tab="sectors">族群強弱</button>
+  <button data-tab="watchlist">自選股</button>
+</nav>
+<main>
+  <div id="app"><p class="muted">載入 data.json 中…</p></div>
+  <div id="klineBox"></div>
+</main>
+<footer>
+  策略說明：收斂突破＝強勢股回檔 12–40%、整理波動收縮後轉強，隔日收盤進場、持有 14 個交易日、停利 +25%、不停損；族群連動＝強勢族群與法人資金流向排序中回檔轉強者，持有 10 日、停利 +35%、不停損。兩者皆扣交易成本 0.471%，進場日漲停鎖死買不到者剔除不計。<br>
+  本站為公開邏輯的近似實作與歷史模擬，非投資建議；回測與成績單不代表未來績效。資料來源：臺灣證券交易所、證券櫃檯買賣中心公開資料。
+</footer>
+<script>
+'use strict';
+let DATA = null;
+let state = { tab: 'today', strategy: 'vcp', priceMin: null, priceMax: null };
+const PRICE_RANGES = [
+  { label: '全部價格', min: null, max: null },
+  { label: '50元以下', min: null, max: 50 },
+  { label: '50–100', min: 50, max: 100 },
+  { label: '100–300', min: 100, max: 300 },
+  { label: '300–1000', min: 300, max: 1000 },
+  { label: '1000元以上', min: 1000, max: null },
+];
+const $ = (sel) => document.querySelector(sel);
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const pct = (v) => (v === null || v === undefined ? '—' : (v > 0 ? '+' : '') + v.toFixed(2) + '%');
+const cls = (v) => (v === null || v === undefined ? '' : v > 0 ? 'up' : v < 0 ? 'down' : '');
+const inPrice = (price) => (state.priceMin === null || price >= state.priceMin) && (state.priceMax === null || price <= state.priceMax);
+
+function watchlist() { try { return JSON.parse(localStorage.getItem('watchlist') || '[]'); } catch { return []; } }
+function toggleWatch(code) {
+  const list = watchlist();
+  const i = list.indexOf(code);
+  if (i >= 0) list.splice(i, 1); else list.push(code);
+  localStorage.setItem('watchlist', JSON.stringify(list));
+  render();
+}
+
+function priceToolbar(countText) {
+  const chips = PRICE_RANGES.map((r) => {
+    const active = state.priceMin === r.min && state.priceMax === r.max;
+    return `<button class="chip ${active ? 'active' : ''}" onclick="setPrice(${r.min},${r.max})">${r.label}</button>`;
+  }).join('');
+  return `<div class="toolbar">${chips}
+    <input type="number" placeholder="最低價" value="${state.priceMin ?? ''}" onchange="setPriceCustom(this.value,'min')">
+    <input type="number" placeholder="最高價" value="${state.priceMax ?? ''}" onchange="setPriceCustom(this.value,'max')">
+    <span class="muted">${esc(countText)}</span></div>`;
+}
+function setPrice(min, max) { state.priceMin = min; state.priceMax = max; render(); }
+function setPriceCustom(v, which) {
+  const n = v === '' ? null : Number(v);
+  if (which === 'min') state.priceMin = n; else state.priceMax = n;
+  render();
+}
+function setStrategy(key) { state.strategy = key; render(); }
+
+function reasonHtml(p) {
+  if (!p.parts) return '';
+  const bars = Object.entries(p.parts).map(([k, v]) =>
+    `<div class="bar"><span>${esc(k)}</span><div class="track"><div class="fill" style="width:${v}%"></div></div><span>${v}</span></div>`).join('');
+  const f = p.features || {};
+  return `<details><summary>入選理由</summary>${bars}
+    <div>回檔 ${f.pullbackPct ?? '—'}%｜距整理區高 ${f.breakoutPct ?? '—'}%｜前波漲幅 ${f.peakGainPct ?? '—'}%｜近5日 ${f.ret5Pct ?? '—'}%｜法人5日比 ${f.inst5Ratio ?? '—'}%｜族群近5日中位 ${f.industryRet5Pct ?? '—'}%</div></details>`;
+}
+
+function stockCard(p, rank) {
+  const watched = watchlist().includes(p.code);
+  return `<div class="card">
+    <span class="score">${p.score}</span>
+    <div class="code">#${rank} ${esc(p.code)} ${p.market === 'tpex' ? '上櫃' : '上市'}</div>
+    <div class="name">${esc(p.name)}</div>
+    <div class="meta">${esc(p.industry)}<br>收盤 ${p.close} 元</div>
+    ${reasonHtml(p)}
+    <div style="margin-top:10px;display:flex;gap:8px">
+      <button class="small" onclick="showKline('${p.code}','${esc(p.name)}')">K線</button>
+      <button class="small" onclick="toggleWatch('${p.code}')">${watched ? '移除自選' : '加入自選'}</button>
+    </div></div>`;
+}
+
+function renderToday() {
+  const s = DATA.strategies[state.strategy];
+  const picks = s.picks.map((p, i) => ({ p, rank: i + 1 })).filter(({ p }) => inPrice(p.close));
+  const cands = s.candidates.map((p, i) => ({ p, rank: i + 9 })).filter(({ p }) => inPrice(p.close));
+  return `
+    <div class="toolbar">
+      ${Object.entries(DATA.strategies).map(([key, v]) =>
+        `<button class="chip ${state.strategy === key ? 'active' : ''}" onclick="setStrategy('${key}')">${v.label}（持有${v.hold}日・停利+${v.tpPct}%）</button>`).join('')}
+    </div>
+    <p class="muted">訊號日期 ${s.signalDate}，全市場合格標的 ${s.universeCount} 檔評分${s.relaxed ? `，條件放寬第 ${s.relaxed} 層` : '，未放寬條件'}。依規則隔日收盤進場。</p>
+    ${priceToolbar(`入選 ${picks.length}/${s.picks.length} 檔・候補 ${cands.length}/${s.candidates.length} 檔`)}
+    <h2>入選 8 檔</h2>
+    <div class="grid">${picks.map(({ p, rank }) => stockCard(p, rank)).join('') || '<p class="muted">此價格區間無入選股</p>'}</div>
+    <h2>候補名單</h2>
+    <div class="grid">${cands.map(({ p, rank }) => stockCard(p, rank)).join('') || '<p class="muted">此價格區間無候補股</p>'}</div>`;
+}
+
+function batchHtml(b, showPicks) {
+  const rows = (b.picks || []).filter((p) => inPrice(p.signalClose ?? p.close ?? 0)).map((p) => `<tr>
+    <td>${esc(p.code)} ${esc(p.name)}</td><td>${esc(p.industry || '')}</td>
+    <td>${p.signalClose ?? '—'}</td><td>${p.entryPrice ?? '—'}</td>
+    <td>${p.exitPrice ?? (p.latestClose ?? '—')}</td>
+    <td>${esc(p.status || '')}</td>
+    <td class="${cls(p.returnPct)}">${pct(p.returnPct)}</td></tr>`).join('');
+  return `<div class="card" style="margin-bottom:12px">
+    <div><strong>${esc(b.label)} ${esc(b.signalDate)}</strong>
+    <span class="${cls(b.batchReturn)}" style="float:right;font-weight:700">${pct(b.batchReturn)}</span></div>
+    <div class="meta">同期加權 ${pct(b.taiexPct)}｜0050 ${pct(b.etf0050Pct)}｜超額 vs 加權 ${b.excessVsTaiex ?? '—'}pp｜vs 0050 ${b.excessVs0050 ?? '—'}pp｜計入 ${b.includedCount ?? '—'} 檔・勝 ${b.winCount ?? '—'} 檔${b.completed ? '・已完成' : '・進行中'}</div>
+    ${showPicks ? `<div class="tablewrap"><table><tr><th>股票</th><th>產業</th><th>訊號收盤</th><th>進場</th><th>出場/最新</th><th>狀態</th><th>報酬</th></tr>${rows}</table></div>` : ''}
+  </div>`;
+}
+
+function renderScoreboard() {
+  const batches = DATA.scoreboard || [];
+  if (!batches.length) return '<p class="muted">成績單累積中：尚無凍結批次。</p>';
+  const done = batches.filter((b) => b.completed);
+  return `<p class="muted">成績單只用本站實際產生並凍結的名單累積，不事後改寫。目前 ${batches.length} 批（完成 ${done.length} 批）。${done.length === 0 ? '冷啟動中，第一批尚未完成持有期。' : ''}</p>
+    ${priceToolbar('價格篩選套用於批次內個股顯示')}
+    ${batches.map((b) => batchHtml(b, true)).join('')}`;
+}
+
+function renderBacktest() {
+  const sections = Object.values(DATA.backtest).map((b) => `
+    <h2>${esc(b.label)}（持有 ${b.hold} 日・停利 +${b.tpPct}%）</h2>
+    <div class="statgrid">
+      <div class="stat"><div class="v">${b.completedBatches}/${b.totalBatches}</div><div class="k">完成批數</div></div>
+      <div class="stat"><div class="v ${cls(b.avgBatchReturn)}">${pct(b.avgBatchReturn)}</div><div class="k">平均批次報酬</div></div>
+      <div class="stat"><div class="v">${pct(b.avgTaiexReturn)}</div><div class="k">同期加權平均</div></div>
+      <div class="stat"><div class="v">${pct(b.avg0050Return)}</div><div class="k">同期 0050 平均</div></div>
+      <div class="stat"><div class="v ${cls(b.avgExcessVsTaiex)}">${b.avgExcessVsTaiex ?? '—'}pp</div><div class="k">平均超額 vs 加權</div></div>
+      <div class="stat"><div class="v ${cls(b.avgExcessVs0050)}">${b.avgExcessVs0050 ?? '—'}pp</div><div class="k">平均超額 vs 0050</div></div>
+      <div class="stat"><div class="v">${b.beatTaiexRate ?? '—'}%</div><div class="k">贏加權批次比例</div></div>
+      <div class="stat"><div class="v">${b.pickWinRate ?? '—'}%</div><div class="k">個股勝率</div></div>
+    </div>
+    <p class="muted">最佳 ${b.bestBatch ? `${b.bestBatch.signalDate} ${pct(b.bestBatch.batchReturn)}` : '—'}｜最差 ${b.worstBatch ? `${b.worstBatch.signalDate} ${pct(b.worstBatch.batchReturn)}` : '—'}</p>
+    ${b.batches.slice(0, 30).map((x) => batchHtml({ ...x, label: b.label }, false)).join('')}`).join('');
+  return `<div class="warn">回測是歷史模擬，不是實盤成績：以相同邏輯在過去每個交易日重播。批次高度重疊、不可複利相乘；樣本期間有限且可能有存活者偏差，不代表未來績效。</div>
+    ${priceToolbar('價格篩選套用於批次內個股顯示（回測批次摘要不展開個股）')}
+    ${sections}`;
+}
+
+function renderSectors() {
+  const rows = DATA.sectors.map((s) => `<tr>
+    <td>${esc(s.industry)}</td><td>${s.count}</td>
+    <td class="${cls(s.medianRet5Pct)}">${pct(s.medianRet5Pct)}</td>
+    <td class="${cls(s.medianRet20Pct)}">${pct(s.medianRet20Pct)}</td>
+    <td>${s.advancersPct}%</td><td>${s.avgInst5Ratio ?? '—'}%</td>
+    <td>${s.top.filter((t) => inPrice(t.close)).map((t) => `${esc(t.code)}${esc(t.name)}`).join('、')}</td></tr>`).join('');
+  return `<p class="muted">以合格標的計算的產業強弱（近 5 日中位報酬排序）。</p>
+    ${priceToolbar('價格篩選套用於強勢股顯示')}
+    <div class="tablewrap"><table><tr><th>產業</th><th>檔數</th><th>近5日中位</th><th>近20日中位</th><th>上漲比例</th><th>法人5日比均</th><th>強勢股</th></tr>${rows}</table></div>`;
+}
+
+function renderWatchlist() {
+  const list = watchlist();
+  const byCode = Object.fromEntries(DATA.stockList.map((s) => [s.code, s]));
+  const rows = list.map((code) => byCode[code]).filter(Boolean).filter((s) => inPrice(s.close)).map((s) => `<tr>
+    <td>${esc(s.code)} ${esc(s.name)}</td><td>${esc(s.industry)}</td><td>${s.close}</td>
+    <td class="${cls(s.changePct)}">${pct(s.changePct)}</td>
+    <td><button class="small" onclick="toggleWatch('${s.code}')">移除</button>
+    ${DATA.klines[s.code] ? `<button class="small" onclick="showKline('${s.code}','${esc(s.name)}')">K線</button>` : ''}</td></tr>`).join('');
+  return `<p class="muted">自選股存在這台裝置的瀏覽器（localStorage），換裝置不會同步。K 線僅提供今日名單與候補股。</p>
+    <div class="toolbar"><input id="searchBox" placeholder="輸入代號或名稱搜尋" style="width:220px" oninput="renderSearch(this.value)"><span id="searchResult"></span></div>
+    ${priceToolbar(`自選 ${list.length} 檔`)}
+    <div class="tablewrap"><table><tr><th>股票</th><th>產業</th><th>收盤</th><th>漲跌</th><th></th></tr>${rows || '<tr><td colspan="5">尚無自選股，從今日名單加入或用上方搜尋</td></tr>'}</table></div>`;
+}
+function renderSearch(q) {
+  const box = $('#searchResult');
+  if (!q) { box.innerHTML = ''; return; }
+  const hits = DATA.stockList.filter((s) => s.code.includes(q) || s.name.includes(q)).slice(0, 8);
+  box.innerHTML = hits.map((s) => `<button class="chip" onclick="toggleWatch('${s.code}')">${esc(s.code)} ${esc(s.name)} ${s.close}</button>`).join(' ');
+}
+
+function showKline(code, name) {
+  const bars = DATA.klines[code];
+  const box = $('#klineBox');
+  if (!bars || !bars.length) { box.innerHTML = `<div class="warn">${esc(code)} ${esc(name)} 無 K 線資料（僅名單與候補股提供）</div>`; return; }
+  box.innerHTML = `<h2>${esc(code)} ${esc(name)} 日K（近 ${bars.length} 日）</h2><canvas id="kline" width="1000" height="320"></canvas>`;
+  const cv = $('#kline');
+  const ctx = cv.getContext('2d');
+  const W = cv.width, H = cv.height, pad = 40;
+  const hi = Math.max(...bars.map((b) => b[2]));
+  const lo = Math.min(...bars.map((b) => b[3]));
+  const y = (v) => pad + (hi - v) / (hi - lo || 1) * (H - pad * 2);
+  const step = (W - pad * 2) / bars.length;
+  ctx.strokeStyle = '#2a3550'; ctx.fillStyle = '#93a1bd'; ctx.font = '12px sans-serif';
+  ctx.fillText(hi.toFixed(1), 4, y(hi) + 4);
+  ctx.fillText(lo.toFixed(1), 4, y(lo) + 4);
+  ctx.fillText(bars[0][0], pad, H - 8);
+  ctx.fillText(bars[bars.length - 1][0], W - pad - 70, H - 8);
+  bars.forEach((b, i) => {
+    const x = pad + i * step + step / 2;
+    const up = b[4] >= b[1];
+    ctx.strokeStyle = up ? '#ff5a5a' : '#2ecc71';
+    ctx.fillStyle = ctx.strokeStyle;
+    ctx.beginPath(); ctx.moveTo(x, y(b[2])); ctx.lineTo(x, y(b[3])); ctx.stroke();
+    const top = y(Math.max(b[1], b[4])), bottom = y(Math.min(b[1], b[4]));
+    ctx.fillRect(x - Math.max(1, step * 0.3), top, Math.max(2, step * 0.6), Math.max(1, bottom - top));
+  });
+  box.scrollIntoView({ behavior: 'smooth' });
+}
+
+function render() {
+  if (!DATA) return;
+  const views = { today: renderToday, scoreboard: renderScoreboard, backtest: renderBacktest, sectors: renderSectors, watchlist: renderWatchlist };
+  $('#app').innerHTML = views[state.tab]();
+}
+
+document.querySelectorAll('#tabs button').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('#tabs button').forEach((b) => b.classList.remove('active'));
+    btn.classList.add('active');
+    state.tab = btn.dataset.tab;
+    $('#klineBox').innerHTML = '';
+    render();
+  });
+});
+
+fetch('data.json')
+  .then((r) => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
+  .then((data) => {
+    DATA = data;
+    const c = data.coverage || {};
+    $('#freshness').innerHTML =
+      `資料日期 ${esc(data.dataDate)}｜加權指數 ${data.taiex.close ?? '—'}（${pct(data.taiex.changePct)}）｜歷史 ${c.tradingDays ?? '—'} 個交易日（${esc(c.dataStart || '')} 起）｜法人覆蓋 ${c.instCoveragePct ?? '—'}%` +
+      ((c.failedDays && c.failedDays.length) ? `<br>⚠ ${c.failedDays.length} 天資料抓取失敗，下次更新自動重試：${c.failedDays.map((f) => esc(f.date)).join('、')}` : '');
+    render();
+  })
+  .catch((e) => {
+    $('#freshness').textContent = '資料載入失敗';
+    $('#app').innerHTML = `<div class="error">無法載入 data.json（${esc(e.message)}）。<br>
+      如果這是第一次設定，請先到 GitHub repo 的 Actions 頁面手動執行一次「台股選股每日更新」，等它完成並產生 data.json 後再重新整理本頁。</div>`;
+  });
+</script>
+</body>
+</html>
