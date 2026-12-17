@@ -55,7 +55,6 @@
 <nav id="tabs">
   <button data-tab="today" class="active">今日名單</button>
   <button data-tab="scoreboard">成績單</button>
-  <button data-tab="backtest">回測</button>
   <button data-tab="sectors">族群強弱</button>
   <button data-tab="watchlist">自選股</button>
 </nav>
@@ -63,10 +62,6 @@
   <div id="app"><p class="muted">載入 data.json 中…</p></div>
   <div id="klineBox"></div>
 </main>
-<footer>
-  策略說明：收斂突破＝強勢股回檔 12–40%、整理波動收縮後轉強，隔日收盤進場、持有 14 個交易日、停利 +25%、不停損；族群連動＝強勢族群與法人資金流向排序中回檔轉強者，持有 10 日、停利 +35%、不停損。兩者皆扣交易成本 0.471%，進場日漲停鎖死買不到者剔除不計。<br>
-  本站為公開邏輯的近似實作與歷史模擬，非投資建議；回測與成績單不代表未來績效。資料來源：臺灣證券交易所、證券櫃檯買賣中心公開資料。
-</footer>
 <script>
 'use strict';
 let DATA = null;
@@ -176,25 +171,6 @@ function renderScoreboard() {
     ${batches.map((b) => batchHtml(b, true)).join('')}`;
 }
 
-function renderBacktest() {
-  const sections = Object.values(DATA.backtest).map((b) => `
-    <h2>${esc(b.label)}（持有 ${b.hold} 日・停利 +${b.tpPct}%）</h2>
-    <div class="statgrid">
-      <div class="stat"><div class="v">${b.completedBatches}/${b.totalBatches}</div><div class="k">完成批數</div></div>
-      <div class="stat"><div class="v ${cls(b.avgBatchReturn)}">${pct(b.avgBatchReturn)}</div><div class="k">平均批次報酬</div></div>
-      <div class="stat"><div class="v">${pct(b.avgTaiexReturn)}</div><div class="k">同期加權平均</div></div>
-      <div class="stat"><div class="v">${pct(b.avg0050Return)}</div><div class="k">同期 0050 平均</div></div>
-      <div class="stat"><div class="v ${cls(b.avgExcessVsTaiex)}">${b.avgExcessVsTaiex ?? '—'}pp</div><div class="k">平均超額 vs 加權</div></div>
-      <div class="stat"><div class="v ${cls(b.avgExcessVs0050)}">${b.avgExcessVs0050 ?? '—'}pp</div><div class="k">平均超額 vs 0050</div></div>
-      <div class="stat"><div class="v">${b.beatTaiexRate ?? '—'}%</div><div class="k">贏加權批次比例</div></div>
-      <div class="stat"><div class="v">${b.pickWinRate ?? '—'}%</div><div class="k">個股勝率</div></div>
-    </div>
-    <p class="muted">最佳 ${b.bestBatch ? `${b.bestBatch.signalDate} ${pct(b.bestBatch.batchReturn)}` : '—'}｜最差 ${b.worstBatch ? `${b.worstBatch.signalDate} ${pct(b.worstBatch.batchReturn)}` : '—'}</p>
-    ${b.batches.slice(0, 30).map((x) => batchHtml({ ...x, label: b.label }, false)).join('')}`).join('');
-  return `<div class="warn">回測是歷史模擬，不是實盤成績：以相同邏輯在過去每個交易日重播。批次高度重疊、不可複利相乘；樣本期間有限且可能有存活者偏差，不代表未來績效。</div>
-    ${priceToolbar('價格篩選套用於批次內個股顯示（回測批次摘要不展開個股）')}
-    ${sections}`;
-}
 
 function renderSectors() {
   const rows = DATA.sectors.map((s) => `<tr>
@@ -259,7 +235,7 @@ function showKline(code, name) {
 
 function render() {
   if (!DATA) return;
-  const views = { today: renderToday, scoreboard: renderScoreboard, backtest: renderBacktest, sectors: renderSectors, watchlist: renderWatchlist };
+  const views = { today: renderToday, scoreboard: renderScoreboard, sectors: renderSectors, watchlist: renderWatchlist };
   $('#app').innerHTML = views[state.tab]();
 }
 
