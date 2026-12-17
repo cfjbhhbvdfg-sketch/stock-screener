@@ -370,6 +370,20 @@ function featuresAt(bars, i) {
     const net = bars[k] ? bars[k][6] : null;
     if (net !== null && net !== undefined) { inst5 += net; instDays++; if (net > 0) instBuyDays++; }
   }
+  // 法人近 10 日連買：買超天數占比（持續性，不只看買超金額比）
+  let instDays10 = 0, instBuyDays10 = 0;
+  for (let k = i - 9; k <= i; k++) {
+    const net = bars[k] ? bars[k][6] : null;
+    if (net !== null && net !== undefined) { instDays10++; if (net > 0) instBuyDays10++; }
+  }
+  // 觸發價（近5日高點突破）與停損距離（支撐以月線 ma20 為準，停損設支撐下 0.5%）
+  const high5 = Math.max(...highs.slice(-5));
+  const low20 = Math.min(...lows.slice(-20));
+  const triggerPrice = high5 * 1.005;
+  const supportPrice = ma20;
+  const stopPrice = supportPrice * 0.995;
+  const stopDistPct = (close - stopPrice) / close * 100;      // >5 距支撐太遠不宜追；<1.5 太貼支撐
+  const triggerDistPct = (triggerPrice / close - 1) * 100;    // 距觸發價還差幾 %
   return {
     close,
     changePct: bars[i - 1] ? (close / bars[i - 1][3] - 1) * 100 : null,
@@ -386,11 +400,20 @@ function featuresAt(bars, i) {
     contraction, volDry, volRatio,
     inst5Ratio: instDays && avgVol20 > 0 ? (inst5 / (avgVol20 * 5)) * 100 : null,
     instBuyDays,
+    instBuyDays10, instDays10,
+    instBuyRatio10: instDays10 ? instBuyDays10 / instDays10 : null,
+    ma20, high5, low20, triggerPrice, supportPrice, stopPrice, stopDistPct, triggerDistPct,
     avgValue20,
   };
 }
 
-function scoreParts(f, industryScore) {
+function instScore(f, variant) {
+  const base = f.inst5Ratio === null ? 50 : clamp01((f.inst5Ratio + 5) / 20) * 100;
+  if (variant !== 'instBuyRatio') return Math.round(base);
+  const ratioPart = f.instBuyRatio10 === null ? 50 : f.instBuyRatio10 * 100;
+  return Math.round(0.5 * base + 0.5 * ratioPart);
+}
+function scoreParts(f, industryScore, variant) {
   return {
     '前波漲幅': Math.round(clamp01(f.peakGainPct / 80) * 100),
     '回檔幅度': Math.round(clamp01(1 - Math.abs(f.pullbackPct - 25) / 25) * 100),
@@ -398,23 +421,33 @@ function scoreParts(f, industryScore) {
     '突破整理區': Math.round(clamp01((f.breakoutPct + 10) / 12) * 100),
     '站上5日線': Math.round(clamp01((f.aboveMa5Pct + 2) / 6) * 100),
     '量縮後回升': Math.round(clamp01(((f.volDry === null ? 1 : 1.1 - f.volDry) + (f.volRatio === null ? 0 : Math.min(f.volRatio, 2) / 2)) / 1.6) * 100),
-    '法人買超': f.inst5Ratio === null ? 50 : Math.round(clamp01((f.inst5Ratio + 5) / 20) * 100),
+    '法人買超': instScore(f, variant),
     '族群強度': industryScore,
   };
 }
 
-// excludeCodes：族群連動排除收斂突破已入選股，保證兩策略名單不重疊
-function pickAt(ctx, i, strategyKey, excludeCodes) {
-  const cacheKey = i + ':' + strategyKey + ':' + (excludeCodes && excludeCodes.size ? 'ex' : 'all');
-  ctx._pickCache = ctx._pickCache || {};
-  if (ctx._pickCache[cacheKey]) return ctx._pickCache[cacheKey];
-  const { dates, series, names } = ctx;
+// 當日全市場特徵快取：pickAt / pickPattern / sectorStrength 共用同一份
+function featsAt(ctx, i) {
+  ctx._featsCache = ctx._featsCache || {};
+  if (ctx._featsCache[i]) return ctx._featsCache[i];
   const feats = [];
-  for (const [code, bars] of Object.entries(series)) {
+  for (const [code, bars] of Object.entries(ctx.series)) {
     if (code === '0050') continue;
     const f = featuresAt(bars, i);
-    if (f) feats.push({ code, f, industry: (names[code] || {}).industry || '其他' });
+    if (f) feats.push({ code, f, industry: (ctx.names[code] || {}).industry || '其他' });
   }
+  ctx._featsCache[i] = feats;
+  return feats;
+}
+
+// excludeCodes：族群連動排除收斂突破已入選股，保證兩策略名單不重疊
+// variant：評分變體（'instBuyRatio' 只供回測，正式名單不傳、維持舊評分）
+function pickAt(ctx, i, strategyKey, excludeCodes, variant) {
+  const cacheKey = i + ':' + strategyKey + ':' + (excludeCodes && excludeCodes.size ? 'ex' : 'all') + ':' + (variant || 'base');
+  ctx._pickCache = ctx._pickCache || {};
+  if (ctx._pickCache[cacheKey]) return ctx._pickCache[cacheKey];
+  const { dates, names } = ctx;
+  const feats = featsAt(ctx, i);
   const universeCount = feats.length;
   // 族群強度：產業近 5 日中位報酬的百分位
   const byIndustry = {};
@@ -457,7 +490,7 @@ function pickAt(ctx, i, strategyKey, excludeCodes) {
   if (excludeCodes && excludeCodes.size) pool = pool.filter((x) => !excludeCodes.has(x.code));
 
   const ranked = pool.map((x) => {
-    const parts = scoreParts(x.f, industryScoreOf(x.industry));
+    const parts = scoreParts(x.f, industryScoreOf(x.industry), variant);
     const score = Math.round(Object.entries(weights).reduce((s, [k, w]) => s + parts[k] * w, 0));
     return {
       code: x.code,
@@ -472,6 +505,9 @@ function pickAt(ctx, i, strategyKey, excludeCodes) {
         peakGainPct: round(x.f.peakGainPct, 1), ret5Pct: round(x.f.ret5Pct, 1),
         aboveMa5Pct: round(x.f.aboveMa5Pct, 1), contraction: round(x.f.contraction),
         volRatio: round(x.f.volRatio), inst5Ratio: round(x.f.inst5Ratio, 1),
+        instBuyDays10: x.f.instBuyDays10, instDays10: x.f.instDays10, instBuyRatio10: round(x.f.instBuyRatio10),
+        triggerPrice: round(x.f.triggerPrice), triggerDistPct: round(x.f.triggerDistPct, 1),
+        supportPrice: round(x.f.supportPrice), stopPrice: round(x.f.stopPrice), stopDistPct: round(x.f.stopDistPct, 1),
         industryRet5Pct: round(industryMedian[x.industry], 1),
       },
     };
@@ -495,14 +531,13 @@ function pickAt(ctx, i, strategyKey, excludeCodes) {
 
 // 型態選股：前波拉升後三角收斂（上緣壓低、下緣墊高、寬度收縮、量縮），如仁大資訊 7767
 function pickPattern(ctx, i) {
-  const { dates, series, names } = ctx;
+  ctx._patternCache = ctx._patternCache || {};
+  if (ctx._patternCache[i]) return ctx._patternCache[i];
+  const { dates, names } = ctx;
   const out = [];
-  let universeCount = 0;
-  for (const [code, bars] of Object.entries(series)) {
-    if (code === '0050') continue;
-    const f = featuresAt(bars, i);
-    if (!f) continue;
-    universeCount++;
+  const feats = featsAt(ctx, i);
+  const universeCount = feats.length;
+  for (const { code, f } of feats) {
     if (f.peakGainPct < 35) continue;                        // 前波先拉一波
     if (f.pullbackPct < 5 || f.pullbackPct > 35) continue;   // 自高點適度回檔整理
     if (f.aboveMa60Pct <= 0) continue;                       // 長線趨勢未壞
@@ -532,11 +567,16 @@ function pickPattern(ctx, i) {
         washDropPct: round(f.washDropPct, 2), washVolRatio: round(f.washVolRatio),
         volDry: round(f.volDry), changePct: round(f.changePct, 2),
         ret5Pct: round(f.ret5Pct, 1), inst5Ratio: round(f.inst5Ratio, 1),
+        instBuyDays10: f.instBuyDays10, instDays10: f.instDays10, instBuyRatio10: round(f.instBuyRatio10),
+        triggerPrice: round(f.triggerPrice), triggerDistPct: round(f.triggerDistPct, 1),
+        supportPrice: round(f.supportPrice), stopPrice: round(f.stopPrice), stopDistPct: round(f.stopDistPct, 1),
       },
     });
   }
   out.sort((a, b) => b.score - a.score || a.code.localeCompare(b.code));
-  return { signalDate: dates[i], universeCount, list: out };
+  const result = { signalDate: dates[i], universeCount, list: out };
+  ctx._patternCache[i] = result;
+  return result;
 }
 
 // ---------- 批次結算（成績單與回測共用）----------
@@ -593,8 +633,8 @@ function benchmarkReturn(ctx, entryIdx, endIdx) {
   };
 }
 
-function settleBatch(ctx, strategyKey, signalIdx, picks) {
-  const { hold, tpPct } = STRATEGIES[strategyKey];
+function settleBatch(ctx, strategyKey, signalIdx, picks, override) {
+  const { hold, tpPct } = override || STRATEGIES[strategyKey];
   const settled = picks.map((p) => ({ ...p, ...settlePick(ctx, p.code, signalIdx, hold, tpPct) }));
   const included = settled.filter((p) => !p.excluded && p.returnPct !== undefined);
   const batchReturn = included.length ? round(avg(included.map((p) => p.returnPct))) : null;
@@ -659,13 +699,83 @@ function runBacktest(ctx) {
   return out;
 }
 
+// ---------- 回測變體（新條件先回測再決定是否上線；不影響正式名單評分）----------
+// 批次高度重疊、不可複利；訊號日自第 60 個交易日起，隔日收盤進場，扣 0.471% 成本
+function aggregateBatches(batches) {
+  const done = batches.filter((b) => b.completed && b.batchReturn !== null);
+  const agg = (fn) => (done.length ? round(avg(done.map(fn).filter((v) => v !== null && v !== undefined))) : null);
+  const inc = done.reduce((sum, b) => sum + b.includedCount, 0);
+  return {
+    totalBatches: batches.length, completedBatches: done.length,
+    avgPicks: batches.length ? round(avg(batches.map((b) => b.pickCount)), 1) : null,
+    avgBatchReturn: agg((b) => b.batchReturn),
+    avgExcessVsTaiex: agg((b) => b.excessVsTaiex),
+    avgExcessVs0050: agg((b) => b.excessVs0050),
+    pickWinRate: inc ? round((done.reduce((sum, b) => sum + b.winCount, 0) / inc) * 100, 1) : null,
+  };
+}
+function settleToBatch(ctx, key, i, picks, override) {
+  const settled = settleBatch(ctx, key, i, picks, override);
+  return {
+    signalDate: ctx.dates[i], pickCount: picks.length,
+    batchReturn: settled.batchReturn, includedCount: settled.includedCount,
+    winCount: settled.winCount, completed: settled.completed,
+    excessVsTaiex: settled.excessVsTaiex, excessVs0050: settled.excessVs0050,
+  };
+}
+function runBacktestVariants(ctx, baseBacktest) {
+  const note = '批次高度重疊、不可複利；訊號日自第60個交易日起，隔日收盤進場，扣0.471%成本，進場日漲停買不到剔除。新條件先回測，未上線至正式評分。';
+  // a. 法人新評分變體：法人分 = 0.5*原5日買超比分 + 0.5*近10日連買占比*100
+  const instBuyRatio = {};
+  for (const key of Object.keys(STRATEGIES)) {
+    const batches = [];
+    for (let i = 60; i < ctx.dates.length - 1; i++) {
+      const exclude = key === 'theme'
+        ? new Set(pickAt(ctx, i, 'vcp', null, 'instBuyRatio').ranked.slice(0, PICKS_PER_STRATEGY).map((x) => x.code))
+        : null;
+      const { ranked } = pickAt(ctx, i, key, exclude, 'instBuyRatio');
+      if (ranked.length < PICKS_PER_STRATEGY) continue;
+      const top = ranked.slice(0, PICKS_PER_STRATEGY).map((x) => ({ code: x.code, name: x.name, industry: x.industry, score: x.score, signalClose: x.close }));
+      batches.push(settleToBatch(ctx, key, i, top));
+    }
+    const b = baseBacktest[key];
+    instBuyRatio[key] = {
+      label: STRATEGIES[key].label, hold: STRATEGIES[key].hold, tpPct: STRATEGIES[key].tpPct,
+      variant: aggregateBatches(batches),
+      base: {
+        totalBatches: b.totalBatches, completedBatches: b.completedBatches, avgPicks: PICKS_PER_STRATEGY,
+        avgBatchReturn: b.avgBatchReturn, avgExcessVsTaiex: b.avgExcessVsTaiex,
+        avgExcessVs0050: b.avgExcessVs0050, pickWinRate: b.pickWinRate,
+      },
+    };
+  }
+  // b. 型態選股回測：前12名；與停損距 1.5–5% 過濾變體（不足12取實際檔數）
+  const patternAll = [], patternStop = [];
+  for (let i = 60; i < ctx.dates.length - 1; i++) {
+    const list = pickPattern(ctx, i).list;
+    if (!list.length) continue;
+    const toPick = (x) => ({ code: x.code, name: x.name, industry: x.industry, score: x.score, signalClose: x.close });
+    patternAll.push(settleToBatch(ctx, 'vcp', i, list.slice(0, PICKS_PER_STRATEGY).map(toPick), { hold: 14, tpPct: 25 }));
+    const filtered = list.filter((x) => x.features.stopDistPct >= 1.5 && x.features.stopDistPct <= 5);
+    if (filtered.length) {
+      patternStop.push(settleToBatch(ctx, 'vcp', i, filtered.slice(0, PICKS_PER_STRATEGY).map(toPick), { hold: 14, tpPct: 25 }));
+    }
+  }
+  return {
+    note,
+    instBuyRatio,
+    pattern: {
+      label: '型態選股（三角收斂）', hold: 14, tpPct: 25,
+      all: aggregateBatches(patternAll),
+      stopDist15to5: aggregateBatches(patternStop),
+    },
+  };
+}
+
 // ---------- 族群強弱 ----------
 function sectorStrength(ctx, i) {
   const groups = {};
-  for (const [code, bars] of Object.entries(ctx.series)) {
-    if (code === '0050') continue;
-    const f = featuresAt(bars, i);
-    if (!f) continue;
+  for (const { code, f } of featsAt(ctx, i)) {
     const ind = (ctx.names[code] || {}).industry || '其他';
     (groups[ind] = groups[ind] || []).push({ code, name: (ctx.names[code] || {}).name || code, close: f.close, ret5Pct: f.ret5Pct, ret20Pct: f.ret20Pct, inst5Ratio: f.inst5Ratio, changePct: f.changePct });
   }
@@ -679,6 +789,46 @@ function sectorStrength(ctx, i) {
     top: arr.sort((a, b) => b.ret5Pct - a.ret5Pct).slice(0, 5)
       .map((x) => ({ code: x.code, name: x.name, close: x.close, ret5Pct: round(x.ret5Pct, 1) })),
   })).sort((a, b) => (b.medianRet5Pct || -999) - (a.medianRet5Pct || -999));
+}
+
+// ---------- 還原 K 線（Yahoo Finance adjclose 還原除權息/分割）----------
+// 只抓名單相關股票；失敗時 fallback 本地未還原日K並標記 adj=false
+async function fetchAdjustedBars(code, market) {
+  const sym = code + (market === 'tpex' ? '.TWO' : '.TW');
+  const url = `https://query1.finance.yahoo.com/v8/finance/chart/${sym}?range=3y&interval=1d&events=div%2Csplit`;
+  const json = await fetchJson(url, 2);
+  const res = json && json.chart && json.chart.result && json.chart.result[0];
+  if (!res || !res.timestamp) throw new Error('Yahoo 無資料 ' + sym);
+  const q = res.indicators.quote[0];
+  const adj = res.indicators.adjclose && res.indicators.adjclose[0] && res.indicators.adjclose[0].adjclose;
+  const bars = [];
+  res.timestamp.forEach((ts, i) => {
+    const close = q.close[i];
+    if (close === null || close === undefined) return;
+    const factor = adj && adj[i] ? adj[i] / close : 1; // 還原因子
+    const d = new Date((ts + 8 * 3600) * 1000).toISOString().slice(0, 10);
+    bars.push([d, round(q.open[i] * factor), round(q.high[i] * factor), round(q.low[i] * factor),
+      round(close * factor), q.volume[i] || 0]);
+  });
+  if (!bars.length) throw new Error('Yahoo 空資料 ' + sym);
+  return bars;
+}
+function aggregateBars(bars, mode) {
+  const groups = new Map();
+  for (const b of bars) {
+    let key;
+    if (mode === 'm') key = b[0].slice(0, 7);
+    else {
+      const dt = new Date(b[0] + 'T00:00:00Z');
+      const dow = (dt.getUTCDay() + 6) % 7; // 週一為週首
+      dt.setUTCDate(dt.getUTCDate() - dow);
+      key = dt.toISOString().slice(0, 10);
+    }
+    const g = groups.get(key);
+    if (!g) groups.set(key, [key, b[1], b[2], b[3], b[4], b[5]]);
+    else { g[2] = Math.max(g[2], b[2]); g[3] = Math.min(g[3], b[3]); g[4] = b[4]; g[5] += b[5]; }
+  }
+  return [...groups.values()];
 }
 
 // ---------- 主流程 ----------
@@ -707,7 +857,7 @@ async function main() {
       label: STRATEGIES[key].label, hold: STRATEGIES[key].hold, tpPct: STRATEGIES[key].tpPct,
       signalDate: dataDate, universeCount, hardCount, relaxed,
       picks: ranked.slice(0, PICKS_PER_STRATEGY), candidates: ranked.slice(PICKS_PER_STRATEGY, PICKS_PER_STRATEGY + CANDIDATES_PER_STRATEGY),
-      fullList: ranked.map((r) => ({ code: r.code, name: r.name, market: r.market, industry: r.industry, close: r.close, score: r.score, changePct: r.features.changePct, pullbackPct: r.features.pullbackPct, ret5Pct: r.features.ret5Pct })),
+      fullList: ranked.map((r) => ({ code: r.code, name: r.name, market: r.market, industry: r.industry, close: r.close, score: r.score, changePct: r.features.changePct, pullbackPct: r.features.pullbackPct, ret5Pct: r.features.ret5Pct, triggerPrice: r.features.triggerPrice, triggerDistPct: r.features.triggerDistPct, stopDistPct: r.features.stopDistPct, instBuyDays10: r.features.instBuyDays10, instDays10: r.features.instDays10, instBuyRatio10: r.features.instBuyRatio10 })),
     };
     if (key === 'vcp') vcpPickCodes = new Set(strategies[key].picks.map((p) => p.code));
     console.log(`${STRATEGIES[key].label}：基本合格 ${universeCount} 檔，通過硬條件 ${hardCount} 檔，入選 ${strategies[key].picks.map((p) => p.code + p.name).join('、')}`);
@@ -747,6 +897,16 @@ async function main() {
     const b = backtest[key];
     console.log(`回測 ${b.label}：完成 ${b.completedBatches}/${b.totalBatches} 批，平均 ${b.avgBatchReturn}%，超額 vs 加權 ${b.avgExcessVsTaiex}pp，vs 0050 ${b.avgExcessVs0050}pp`);
   }
+  console.log('回測變體重播中（法人連買占比評分＋型態選股）…');
+  const backtestVariants = runBacktestVariants(ctx, backtest);
+  const fmtAgg = (a) => `完成 ${a.completedBatches}/${a.totalBatches} 批，平均每批 ${a.avgPicks} 檔，平均 ${a.avgBatchReturn}%，超額 vs 加權 ${a.avgExcessVsTaiex}pp，vs 0050 ${a.avgExcessVs0050}pp，個股勝率 ${a.pickWinRate}%`;
+  for (const key of Object.keys(STRATEGIES)) {
+    const v = backtestVariants.instBuyRatio[key];
+    console.log(`變體 法人連買占比 ${v.label}：${fmtAgg(v.variant)}｜原評分：${fmtAgg(v.base)}`);
+  }
+  console.log(`變體 型態選股 前12：${fmtAgg(backtestVariants.pattern.all)}`);
+  console.log(`變體 型態選股 停損距1.5-5%：${fmtAgg(backtestVariants.pattern.stopDist15to5)}`);
+  console.log(`註：${backtestVariants.note}`);
 
   // K 線（名單+候補+0050，近 90 日）
   const klineCodes = new Set(['0050']);
@@ -755,13 +915,25 @@ async function main() {
   }
   for (const p of pattern.list.slice(0, 24)) klineCodes.add(p.code);
   const klines = {};
-  for (const code of klineCodes) {
-    const bars = series[code] || [];
-    klines[code] = dates.slice(-90).map((d, k) => {
-      const b = bars[lastIdx - 89 + k];
-      return b ? [d, b[0], b[1], b[2], b[3], b[4]] : null;
-    }).filter(Boolean);
+  const klineList = [...klineCodes];
+  for (let s0 = 0; s0 < klineList.length; s0 += 5) {
+    await Promise.all(klineList.slice(s0, s0 + 5).map(async (code) => {
+      try {
+        const bars = await fetchAdjustedBars(code, (history.names[code] || {}).market);
+        klines[code] = { adj: true, d: bars.slice(-250), w: aggregateBars(bars, 'w'), m: aggregateBars(bars, 'm') };
+      } catch (e) {
+        const bars = series[code] || [];
+        const daily = dates.slice(-250).map((d, k) => {
+          const b = bars[lastIdx - 249 + k];
+          return b ? [d, b[0], b[1], b[2], b[3], b[4]] : null;
+        }).filter(Boolean);
+        klines[code] = { adj: false, d: daily, w: aggregateBars(daily, 'w'), m: aggregateBars(daily, 'm') };
+        console.log(`還原K抓取失敗 ${code}，改用未還原：${e.message}`);
+      }
+    }));
+    await sleep(300);
   }
+  console.log(`K線完成：${Object.keys(klines).length} 檔，還原成功 ${Object.values(klines).filter((k) => k.adj).length} 檔`);
 
   // 搜尋用股票清單（最新收盤）
   const stockList = [];
@@ -793,6 +965,7 @@ async function main() {
     sectors: sectorStrength(ctx, lastIdx),
     scoreboard,
     backtest,
+    backtestVariants,
     klines,
     stockList,
   };

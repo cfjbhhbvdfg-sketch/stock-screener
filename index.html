@@ -108,6 +108,18 @@ function setPriceCustom(v, which) {
   render();
 }
 function setStrategy(key) { state.strategy = key; render(); }
+// 停損距離標記：>5% 距支撐（月線）太遠不宜追；<1.5% 太貼支撐；舊資料無欄位顯示 —
+function stopTag(stopDistPct) {
+  if (stopDistPct === null || stopDistPct === undefined) return '';
+  if (stopDistPct > 5) return ' <span class="down">不宜追（距支撐太遠）</span>';
+  if (stopDistPct < 1.5) return ' <span class="down">太貼支撐</span>';
+  return '';
+}
+function instBuyText(f) {
+  if (!f || f.instDays10 === null || f.instDays10 === undefined) return '—';
+  const ratio = f.instBuyRatio10 === null || f.instBuyRatio10 === undefined ? '—' : Math.round(f.instBuyRatio10 * 100) + '%';
+  return `${f.instBuyDays10}/${f.instDays10}（${ratio}）`;
+}
 function setSortFull(v) { state.sortFull = v; render(); }
 
 function reasonHtml(p) {
@@ -125,7 +137,7 @@ function stockCard(p, rank) {
     <span class="score">${p.score}</span>
     <div class="code">#${rank} ${esc(p.code)} ${p.market === 'tpex' ? '上櫃' : '上市'}</div>
     <div class="name">${esc(p.name)}</div>
-    <div class="meta">${esc(p.industry)}<br>收盤 ${p.close} 元</div>
+    <div class="meta">${esc(p.industry)}<br>收盤 ${p.close} 元<br>觸發價 ${(p.features && p.features.triggerPrice) ?? '—'}（${p.features && p.features.triggerDistPct !== null && p.features.triggerDistPct !== undefined ? (p.features.triggerDistPct > 0 ? '+' : '') + p.features.triggerDistPct + '%' : '—'}）｜停損距 ${(p.features && p.features.stopDistPct) ?? '—'}%${stopTag(p.features && p.features.stopDistPct)}<br>法人連買（近10日）${instBuyText(p.features)}</div>
     ${reasonHtml(p)}
     <div style="margin-top:10px;display:flex;gap:8px">
       <button class="small" onclick="showKline('${p.code}','${esc(p.name)}')">K線</button>
@@ -171,7 +183,7 @@ function renderFullList() {
   const candCodes = new Set(s.candidates.map((p) => p.code));
   const base = (s.fullList && s.fullList.length)
     ? s.fullList.map((p, i) => ({ ...p, rank: i + 1 }))
-    : [...s.picks, ...s.candidates].map((p, i) => ({ code: p.code, name: p.name, market: p.market, industry: p.industry, close: p.close, score: p.score, changePct: p.features ? p.features.changePct : null, pullbackPct: p.features ? p.features.pullbackPct : null, ret5Pct: p.features ? p.features.ret5Pct : null, rank: i + 1 }));
+    : [...s.picks, ...s.candidates].map((p, i) => ({ code: p.code, name: p.name, market: p.market, industry: p.industry, close: p.close, score: p.score, changePct: p.features ? p.features.changePct : null, pullbackPct: p.features ? p.features.pullbackPct : null, ret5Pct: p.features ? p.features.ret5Pct : null, stopDistPct: p.features ? p.features.stopDistPct : null, instBuyDays10: p.features ? p.features.instBuyDays10 : null, instDays10: p.features ? p.features.instDays10 : null, instBuyRatio10: p.features ? p.features.instBuyRatio10 : null, rank: i + 1 }));
   let rows = base.filter((p) => inPrice(p.close));
   if (state.sortFull === 'priceAsc') rows = [...rows].sort((a, b) => a.close - b.close);
   else if (state.sortFull === 'priceDesc') rows = [...rows].sort((a, b) => b.close - a.close);
@@ -180,7 +192,8 @@ function renderFullList() {
   const body = rows.map((p) => `<tr>
     <td>${p.rank}</td><td>${esc(p.code)}</td><td>${esc(p.name)}</td><td>${esc(p.industry)}</td>
     <td>${p.close}</td><td class="${cls(p.changePct)}">${pct(p.changePct)}</td>
-    <td class="${cls(p.ret5Pct)}">${pct(p.ret5Pct)}</td><td>${p.pullbackPct ?? '—'}%</td><td>${p.score}</td>
+    <td class="${cls(p.ret5Pct)}">${pct(p.ret5Pct)}</td><td>${p.pullbackPct ?? '—'}%</td>
+    <td>${p.stopDistPct ?? '—'}%${stopTag(p.stopDistPct)}</td><td>${instBuyText(p)}</td><td>${p.score}</td>
     <td>${pickCodes.has(p.code) ? '入選' : candCodes.has(p.code) ? '候補' : ''}</td>
     <td><button class="small" onclick="toggleWatch('${p.code}')">${watchlist().includes(p.code) ? '移除自選' : '加入自選'}</button></td></tr>`).join('');
   return `
@@ -191,7 +204,7 @@ function renderFullList() {
     <p class="muted">訊號日期 ${s.signalDate}，${s.label}通過硬條件完整名單共 ${base.length} 檔（基本合格 ${s.universeCount} 檔${s.hardCount ? `，通過硬條件 ${s.hardCount} 檔` : ''}），前 ${s.picks.length} 名入選、接續 ${s.candidates.length} 名候補。${s.fullList ? '' : '目前資料為舊格式，只顯示入選＋候補，下次更新後顯示完整名單。'}</p>
     <div class="toolbar">${sortBtn('score', '依分數')}${sortBtn('priceAsc', '價格低→高')}${sortBtn('priceDesc', '價格高→低')}${sortBtn('changeDesc', '漲幅高→低')}</div>
     ${priceToolbar(`顯示 ${rows.length}/${base.length} 檔`)}
-    <div class="tablewrap"><table><tr><th>排名</th><th>代號</th><th>名稱</th><th>產業</th><th>收盤</th><th>漲跌</th><th>近5日</th><th>回檔</th><th>分數</th><th>狀態</th><th></th></tr>${body}</table></div>`;
+    <div class="tablewrap"><table><tr><th>排名</th><th>代號</th><th>名稱</th><th>產業</th><th>收盤</th><th>漲跌</th><th>近5日</th><th>回檔</th><th>停損距</th><th>法人連買（近10日）</th><th>分數</th><th>狀態</th><th></th></tr>${body}</table></div>`;
 }
 
 function renderPattern() {
@@ -206,14 +219,16 @@ function renderPattern() {
     <td>${p.close}</td><td class="${cls(f.changePct)}">${pct(f.changePct)}</td>
     <td>+${f.peakGainPct ?? '—'}%</td><td>${f.pullbackPct ?? '—'}%</td>
     <td>${f.convergenceRatio ?? '—'}</td><td>${f.upperSlopePct ?? '—'}%</td>
-    <td>${f.lowerSlopePct ?? '—'}%</td><td>${f.distUpperPct ?? '—'}%</td><td>${p.score}</td>
+    <td>${f.lowerSlopePct ?? '—'}%</td><td>${f.distUpperPct ?? '—'}%</td>
+    <td>${f.triggerPrice ?? '—'}（${f.triggerDistPct !== null && f.triggerDistPct !== undefined ? (f.triggerDistPct > 0 ? '+' : '') + f.triggerDistPct + '%' : '—'}）</td>
+    <td>${f.stopDistPct ?? '—'}%${stopTag(f.stopDistPct)}</td><td>${instBuyText(f)}</td><td>${p.score}</td>
     <td><button class="small" onclick="showKline('${p.code}','${esc(p.name)}')">K線</button>
     <button class="small" onclick="toggleWatch('${p.code}')">${watchlist().includes(p.code) ? '移除自選' : '加入自選'}</button></td></tr>`; }).join('');
   return `
     <p class="muted">訊號日期 ${pat.signalDate}，型態：前波先拉升（60日低到高 ≥35%）→ 回檔整理成三角收斂（近30日上緣壓低、下緣墊高、三角寬度收縮至原來 75% 以下）→ 仍在60日線上、整理量縮。收斂比越小三角形越尖，距上緣越接近 0 越接近突破。基本合格 ${pat.universeCount} 檔中符合 ${pat.list.length} 檔，依型態分數排序。</p>
     <div class="toolbar">${sortBtn('score', '依分數')}${sortBtn('priceAsc', '價格低→高')}${sortBtn('priceDesc', '價格高→低')}</div>
     ${priceToolbar(`顯示 ${rows.length}/${pat.list.length} 檔`)}
-    <div class="tablewrap"><table><tr><th>排名</th><th>代號</th><th>名稱</th><th>產業</th><th>收盤</th><th>漲跌</th><th>前波漲幅</th><th>回檔</th><th>收斂比</th><th>上緣變化</th><th>下緣變化</th><th>距上緣</th><th>分數</th><th></th></tr>${body}</table></div>`;
+    <div class="tablewrap"><table><tr><th>排名</th><th>代號</th><th>名稱</th><th>產業</th><th>收盤</th><th>漲跌</th><th>前波漲幅</th><th>回檔</th><th>收斂比</th><th>上緣變化</th><th>下緣變化</th><th>距上緣</th><th>觸發價</th><th>停損距</th><th>法人連買（近10日）</th><th>分數</th><th></th></tr>${body}</table></div>`;
 }
 
 function renderScoreboard() {
@@ -258,11 +273,20 @@ function renderSearch(q) {
   box.innerHTML = hits.map((s) => `<button class="chip" onclick="toggleWatch('${s.code}')">${esc(s.code)} ${esc(s.name)} ${s.close}</button>`).join(' ');
 }
 
-function showKline(code, name) {
-  const bars = DATA.klines[code];
+let klineState = { code: null, name: '', period: 'd' };
+function showKline(code, name, period) {
+  if (code) { klineState.code = code; klineState.name = name; }
+  if (period) klineState.period = period;
+  const raw = DATA.klines[klineState.code];
   const box = $('#klineBox');
-  if (!bars || !bars.length) { box.innerHTML = `<div class="warn">${esc(code)} ${esc(name)} 無 K 線資料（僅名單與候補股提供）</div>`; return; }
-  box.innerHTML = `<h2>${esc(code)} ${esc(name)} 日K（近 ${bars.length} 日）</h2><canvas id="kline" width="1000" height="320"></canvas>`;
+  const data = Array.isArray(raw) ? { adj: false, d: raw, w: [], m: [] } : raw;
+  const bars = data && data[klineState.period];
+  if (!bars || !bars.length) { box.innerHTML = `<div class="warn">${esc(klineState.code)} ${esc(klineState.name)} 無 K 線資料（僅名單與候補股提供）</div>`; return; }
+  const label = { d: '日K', w: '週K', m: '月K' }[klineState.period];
+  const btn = (v, t) => `<button class="chip ${klineState.period === v ? 'active' : ''}" onclick="showKline(null,null,'${v}')">${t}</button>`;
+  box.innerHTML = `<h2>${esc(klineState.code)} ${esc(klineState.name)} ${data.adj ? '還原' : '未還原'}${label}（${bars.length} 根）</h2>
+    <div class="toolbar">${btn('d', '日K')}${btn('w', '週K')}${btn('m', '月K')}</div>
+    <canvas id="kline" width="1000" height="320"></canvas>`;
   const cv = $('#kline');
   const ctx = cv.getContext('2d');
   const W = cv.width, H = cv.height, pad = 40;
