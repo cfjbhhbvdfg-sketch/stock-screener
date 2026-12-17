@@ -19,6 +19,8 @@ const COST_PCT = 0.471; // 交易成本 %
 const CONCURRENCY = 4;
 const REQUEST_DELAY_MS = 150;
 
+const PICKS_PER_STRATEGY = 12; // 每策略入選檔數
+const CANDIDATES_PER_STRATEGY = 16; // 每策略候補檔數
 const STRATEGIES = {
   vcp: { label: '收斂突破', hold: 14, tpPct: 25 },
   theme: { label: '族群連動', hold: 10, tpPct: 35 },
@@ -379,7 +381,11 @@ function scoreParts(f, industryScore) {
   };
 }
 
-function pickAt(ctx, i, strategyKey) {
+// excludeCodes：族群連動排除收斂突破已入選股，保證兩策略名單不重疊
+function pickAt(ctx, i, strategyKey, excludeCodes) {
+  const cacheKey = i + ':' + strategyKey + ':' + (excludeCodes && excludeCodes.size ? 'ex' : 'all');
+  ctx._pickCache = ctx._pickCache || {};
+  if (ctx._pickCache[cacheKey]) return ctx._pickCache[cacheKey];
   const { dates, series, names } = ctx;
   const feats = [];
   for (const [code, bars] of Object.entries(series)) {
@@ -424,7 +430,9 @@ function pickAt(ctx, i, strategyKey) {
 
   let level = 0;
   let pool = feats.filter((x) => hardFilter(x.f, level));
-  while (pool.length < 8 && level < 3) { level++; pool = feats.filter((x) => hardFilter(x.f, level)); }
+  while (pool.length < PICKS_PER_STRATEGY && level < 3) { level++; pool = feats.filter((x) => hardFilter(x.f, level)); }
+  const hardCount = pool.length; // 通過策略硬條件檔數（排除前）
+  if (excludeCodes && excludeCodes.size) pool = pool.filter((x) => !excludeCodes.has(x.code));
 
   const ranked = pool.map((x) => {
     const parts = scoreParts(x.f, industryScoreOf(x.industry));
@@ -447,7 +455,20 @@ function pickAt(ctx, i, strategyKey) {
     };
   }).sort((a, b) => b.score - a.score || a.code.localeCompare(b.code));
 
-  return { signalDate: dates[i], universeCount, relaxed: level, ranked: ranked.slice(0, 24) };
+  // 族群連動入選加產業分散：同一產業最多 2 檔，其餘依序遞補為候補
+  let ordered = ranked;
+  if (strategyKey === 'theme') {
+    const picked = [], rest = [], perIndustry = {};
+    for (const r of ranked) {
+      if (picked.length < PICKS_PER_STRATEGY && (perIndustry[r.industry] || 0) < 2) {
+        picked.push(r); perIndustry[r.industry] = (perIndustry[r.industry] || 0) + 1;
+      } else rest.push(r);
+    }
+    ordered = [...picked, ...rest];
+  }
+  const result = { signalDate: dates[i], universeCount, hardCount, relaxed: level, ranked: ordered.slice(0, PICKS_PER_STRATEGY + CANDIDATES_PER_STRATEGY) };
+  ctx._pickCache[cacheKey] = result;
+  return result;
 }
 
 // ---------- 批次結算（成績單與回測共用）----------
@@ -530,10 +551,13 @@ function runBacktest(ctx) {
   for (const key of Object.keys(STRATEGIES)) {
     const batches = [];
     for (let i = 60; i < ctx.dates.length - 1; i++) {
-      const { ranked, universeCount, relaxed } = pickAt(ctx, i, key);
-      if (ranked.length < 8) continue;
-      const top8 = ranked.slice(0, 8).map((p) => ({ code: p.code, name: p.name, industry: p.industry, score: p.score, signalClose: p.close }));
-      const settled = settleBatch(ctx, key, i, top8);
+      const exclude = key === 'theme'
+        ? new Set(pickAt(ctx, i, 'vcp').ranked.slice(0, PICKS_PER_STRATEGY).map((p) => p.code))
+        : null;
+      const { ranked, universeCount, relaxed } = pickAt(ctx, i, key, exclude);
+      if (ranked.length < PICKS_PER_STRATEGY) continue;
+      const topPicks = ranked.slice(0, PICKS_PER_STRATEGY).map((p) => ({ code: p.code, name: p.name, industry: p.industry, score: p.score, signalClose: p.close }));
+      const settled = settleBatch(ctx, key, i, topPicks);
       batches.push({
         signalDate: ctx.dates[i], universeCount, relaxed,
         batchReturn: settled.batchReturn, includedCount: settled.includedCount,
@@ -608,14 +632,16 @@ async function main() {
 
   // 今日名單
   const strategies = {};
+  let vcpPickCodes = null;
   for (const key of Object.keys(STRATEGIES)) {
-    const { universeCount, relaxed, ranked } = pickAt(ctx, lastIdx, key);
+    const { universeCount, hardCount, relaxed, ranked } = pickAt(ctx, lastIdx, key, key === 'theme' ? vcpPickCodes : null);
     strategies[key] = {
       label: STRATEGIES[key].label, hold: STRATEGIES[key].hold, tpPct: STRATEGIES[key].tpPct,
-      signalDate: dataDate, universeCount, relaxed,
-      picks: ranked.slice(0, 8), candidates: ranked.slice(8),
+      signalDate: dataDate, universeCount, hardCount, relaxed,
+      picks: ranked.slice(0, PICKS_PER_STRATEGY), candidates: ranked.slice(PICKS_PER_STRATEGY),
     };
-    console.log(`${STRATEGIES[key].label}：合格 ${universeCount} 檔，入選 ${strategies[key].picks.map((p) => p.code + p.name).join('、')}`);
+    if (key === 'vcp') vcpPickCodes = new Set(strategies[key].picks.map((p) => p.code));
+    console.log(`${STRATEGIES[key].label}：基本合格 ${universeCount} 檔，通過硬條件 ${hardCount} 檔，入選 ${strategies[key].picks.map((p) => p.code + p.name).join('、')}`);
     // 凍結存入 state（同日同策略只存一次，永不改寫）
     if (!state.batches.some((b) => b.strategy === key && b.signalDate === dataDate)) {
       state.batches.push({

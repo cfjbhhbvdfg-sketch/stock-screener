@@ -133,15 +133,15 @@ function stockCard(p, rank) {
 function renderToday() {
   const s = DATA.strategies[state.strategy];
   const picks = s.picks.map((p, i) => ({ p, rank: i + 1 })).filter(({ p }) => inPrice(p.close));
-  const cands = s.candidates.map((p, i) => ({ p, rank: i + 9 })).filter(({ p }) => inPrice(p.close));
+  const cands = s.candidates.map((p, i) => ({ p, rank: i + s.picks.length + 1 })).filter(({ p }) => inPrice(p.close));
   return `
     <div class="toolbar">
       ${Object.entries(DATA.strategies).map(([key, v]) =>
         `<button class="chip ${state.strategy === key ? 'active' : ''}" onclick="setStrategy('${key}')">${v.label}（持有${v.hold}日・停利+${v.tpPct}%）</button>`).join('')}
     </div>
-    <p class="muted">訊號日期 ${s.signalDate}，全市場合格標的 ${s.universeCount} 檔評分${s.relaxed ? `，條件放寬第 ${s.relaxed} 層` : '，未放寬條件'}。依規則隔日收盤進場。</p>
+    <p class="muted">訊號日期 ${s.signalDate}，基本合格 ${s.universeCount} 檔${s.hardCount ? `，通過策略硬條件 ${s.hardCount} 檔` : ''}評分${s.relaxed ? `，條件放寬第 ${s.relaxed} 層` : '，未放寬條件'}。依規則隔日收盤進場。</p>
     ${priceToolbar(`入選 ${picks.length}/${s.picks.length} 檔・候補 ${cands.length}/${s.candidates.length} 檔`)}
-    <h2>入選 8 檔</h2>
+    <h2>入選 ${s.picks.length} 檔</h2>
     <div class="grid">${picks.map(({ p, rank }) => stockCard(p, rank)).join('') || '<p class="muted">此價格區間無入選股</p>'}</div>
     <h2>候補名單</h2>
     <div class="grid">${cands.map(({ p, rank }) => stockCard(p, rank)).join('') || '<p class="muted">此價格區間無候補股</p>'}</div>`;
