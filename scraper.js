@@ -831,6 +831,32 @@ function aggregateBars(bars, mode) {
   return [...groups.values()];
 }
 
+
+// ---------- 名單變化標記 ----------
+function streakFor(state, key, code, dataDate, todayPickCodes) {
+  if (!todayPickCodes.has(code)) return 0;
+  const batches = state.batches.filter((b) => b.strategy === key).slice()
+    .sort((a, b) => b.signalDate.localeCompare(a.signalDate));
+  if (!batches.length || batches[0].signalDate !== dataDate) {
+    batches.unshift({ signalDate: dataDate, picks: [...todayPickCodes].map((c) => ({ code: c })) });
+  }
+  let streak = 0;
+  for (const b of batches) {
+    if ((b.picks || []).some((p) => p.code === code)) streak++;
+    else break;
+  }
+  return streak;
+}
+function computeChange(prevCodes, code, rank, prevPickCount, streak) {
+  if (!prevCodes) return null;
+  const prevRank = prevCodes.indexOf(code);
+  return {
+    isNew: !prevCodes.slice(0, prevPickCount).includes(code),
+    rankDelta: prevRank >= 0 ? (prevRank + 1) - rank : null,
+    streak,
+  };
+}
+
 // ---------- 主流程 ----------
 async function main() {
   const started = Date.now();
@@ -848,16 +874,27 @@ async function main() {
   const dataDate = dates[lastIdx];
   console.log(`資料日期 ${dataDate}，共 ${dates.length} 個交易日`);
 
+  // 上一訊號日清單（同日重跑用 stored.prev，避免跟自己比）
+  const storedPrev = state.prevLists || null;
+  const prevSource = !storedPrev ? null
+    : storedPrev.date < dataDate ? storedPrev
+    : storedPrev.date === dataDate ? (storedPrev.prev || null) : null;
+
   // 今日名單
   const strategies = {};
   let vcpPickCodes = null;
   for (const key of Object.keys(STRATEGIES)) {
     const { universeCount, hardCount, relaxed, ranked } = pickAt(ctx, lastIdx, key, key === 'theme' ? vcpPickCodes : null);
+    const todayPickCodes = new Set(ranked.slice(0, PICKS_PER_STRATEGY).map((p) => p.code));
+    ranked.slice(0, PICKS_PER_STRATEGY + CANDIDATES_PER_STRATEGY).forEach((r, i) => {
+      r.change = computeChange(prevSource ? prevSource[key] : null, r.code, i + 1, PICKS_PER_STRATEGY,
+        streakFor(state, key, r.code, dataDate, todayPickCodes));
+    });
     strategies[key] = {
       label: STRATEGIES[key].label, hold: STRATEGIES[key].hold, tpPct: STRATEGIES[key].tpPct,
       signalDate: dataDate, universeCount, hardCount, relaxed,
       picks: ranked.slice(0, PICKS_PER_STRATEGY), candidates: ranked.slice(PICKS_PER_STRATEGY, PICKS_PER_STRATEGY + CANDIDATES_PER_STRATEGY),
-      fullList: ranked.map((r) => ({ code: r.code, name: r.name, market: r.market, industry: r.industry, close: r.close, score: r.score, changePct: r.features.changePct, pullbackPct: r.features.pullbackPct, ret5Pct: r.features.ret5Pct, triggerPrice: r.features.triggerPrice, triggerDistPct: r.features.triggerDistPct, stopDistPct: r.features.stopDistPct, instBuyDays10: r.features.instBuyDays10, instDays10: r.features.instDays10, instBuyRatio10: r.features.instBuyRatio10 })),
+      fullList: ranked.map((r) => ({ code: r.code, name: r.name, market: r.market, industry: r.industry, close: r.close, score: r.score, changePct: r.features.changePct, pullbackPct: r.features.pullbackPct, ret5Pct: r.features.ret5Pct, triggerPrice: r.features.triggerPrice, triggerDistPct: r.features.triggerDistPct, stopDistPct: r.features.stopDistPct, instBuyDays10: r.features.instBuyDays10, instDays10: r.features.instDays10, instBuyRatio10: r.features.instBuyRatio10, change: r.change || null })),
     };
     if (key === 'vcp') vcpPickCodes = new Set(strategies[key].picks.map((p) => p.code));
     console.log(`${STRATEGIES[key].label}：基本合格 ${universeCount} 檔，通過硬條件 ${hardCount} 檔，入選 ${strategies[key].picks.map((p) => p.code + p.name).join('、')}`);
@@ -876,6 +913,19 @@ async function main() {
   writeJson(STATE_FILE, state);
 
   const pattern = pickPattern(ctx, lastIdx);
+  pattern.list.forEach((p, i) => {
+    p.change = computeChange(prevSource ? prevSource.pattern : null, p.code, i + 1, PICKS_PER_STRATEGY, null);
+  });
+  if (!storedPrev || storedPrev.date !== dataDate) {
+    state.prevLists = {
+      date: dataDate,
+      vcp: strategies.vcp.picks.concat(strategies.vcp.candidates).map((p) => p.code),
+      theme: strategies.theme.picks.concat(strategies.theme.candidates).map((p) => p.code),
+      pattern: pattern.list.map((p) => p.code),
+      prev: prevSource,
+    };
+    writeJson(STATE_FILE, state);
+  }
   console.log(`型態選股：基本合格 ${pattern.universeCount} 檔，符合型態 ${pattern.list.length} 檔，前段 ${pattern.list.slice(0, 12).map((p) => p.code + p.name).join('、')}`);
 
   // 成績單（由凍結批次結算）
@@ -913,7 +963,8 @@ async function main() {
   for (const key of Object.keys(STRATEGIES)) {
     for (const p of [...strategies[key].picks, ...strategies[key].candidates]) klineCodes.add(p.code);
   }
-  for (const p of pattern.list.slice(0, 24)) klineCodes.add(p.code);
+  for (const p of pattern.list) klineCodes.add(p.code);
+  for (const b of scoreboard) for (const p of (b.picks || [])) klineCodes.add(p.code);
   const klines = {};
   const klineList = [...klineCodes];
   for (let s0 = 0; s0 < klineList.length; s0 += 5) {
