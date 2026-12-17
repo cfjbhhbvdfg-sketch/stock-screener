@@ -55,6 +55,7 @@
 <nav id="tabs">
   <button data-tab="today" class="active">今日名單</button>
   <button data-tab="fulllist">完整名單</button>
+  <button data-tab="pattern">型態選股</button>
   <button data-tab="scoreboard">成績單</button>
   <button data-tab="sectors">族群強弱</button>
   <button data-tab="watchlist">自選股</button>
@@ -193,6 +194,28 @@ function renderFullList() {
     <div class="tablewrap"><table><tr><th>排名</th><th>代號</th><th>名稱</th><th>產業</th><th>收盤</th><th>漲跌</th><th>近5日</th><th>回檔</th><th>分數</th><th>狀態</th><th></th></tr>${body}</table></div>`;
 }
 
+function renderPattern() {
+  const pat = DATA.pattern;
+  if (!pat || !pat.list) return '<p class="muted">型態選股資料尚未產生，下次更新（Actions 執行）後顯示。</p>';
+  let rows = pat.list.map((p, i) => ({ ...p, rank: i + 1 })).filter((p) => inPrice(p.close));
+  if (state.sortFull === 'priceAsc') rows = [...rows].sort((a, b) => a.close - b.close);
+  else if (state.sortFull === 'priceDesc') rows = [...rows].sort((a, b) => b.close - a.close);
+  const sortBtn = (v, label) => `<button class="chip ${state.sortFull === v ? 'active' : ''}" onclick="setSortFull('${v}')">${label}</button>`;
+  const body = rows.map((p) => { const f = p.features || {}; return `<tr>
+    <td>${p.rank}</td><td>${esc(p.code)}</td><td>${esc(p.name)}</td><td>${esc(p.industry)}</td>
+    <td>${p.close}</td><td class="${cls(f.changePct)}">${pct(f.changePct)}</td>
+    <td>+${f.peakGainPct ?? '—'}%</td><td>${f.pullbackPct ?? '—'}%</td>
+    <td>${f.convergenceRatio ?? '—'}</td><td>${f.upperSlopePct ?? '—'}%</td>
+    <td>${f.lowerSlopePct ?? '—'}%</td><td>${f.distUpperPct ?? '—'}%</td><td>${p.score}</td>
+    <td><button class="small" onclick="showKline('${p.code}','${esc(p.name)}')">K線</button>
+    <button class="small" onclick="toggleWatch('${p.code}')">${watchlist().includes(p.code) ? '移除自選' : '加入自選'}</button></td></tr>`; }).join('');
+  return `
+    <p class="muted">訊號日期 ${pat.signalDate}，型態：前波先拉升（60日低到高 ≥35%）→ 回檔整理成三角收斂（近30日上緣壓低、下緣墊高、三角寬度收縮至原來 75% 以下）→ 仍在60日線上、整理量縮。收斂比越小三角形越尖，距上緣越接近 0 越接近突破。基本合格 ${pat.universeCount} 檔中符合 ${pat.list.length} 檔，依型態分數排序。</p>
+    <div class="toolbar">${sortBtn('score', '依分數')}${sortBtn('priceAsc', '價格低→高')}${sortBtn('priceDesc', '價格高→低')}</div>
+    ${priceToolbar(`顯示 ${rows.length}/${pat.list.length} 檔`)}
+    <div class="tablewrap"><table><tr><th>排名</th><th>代號</th><th>名稱</th><th>產業</th><th>收盤</th><th>漲跌</th><th>前波漲幅</th><th>回檔</th><th>收斂比</th><th>上緣變化</th><th>下緣變化</th><th>距上緣</th><th>分數</th><th></th></tr>${body}</table></div>`;
+}
+
 function renderScoreboard() {
   const batches = DATA.scoreboard || [];
   if (!batches.length) return '<p class="muted">成績單累積中：尚無凍結批次。</p>';
@@ -266,7 +289,7 @@ function showKline(code, name) {
 
 function render() {
   if (!DATA) return;
-  const views = { today: renderToday, fulllist: renderFullList, scoreboard: renderScoreboard, sectors: renderSectors, watchlist: renderWatchlist };
+  const views = { today: renderToday, fulllist: renderFullList, pattern: renderPattern, scoreboard: renderScoreboard, sectors: renderSectors, watchlist: renderWatchlist };
   $('#app').innerHTML = views[state.tab]();
 }
 

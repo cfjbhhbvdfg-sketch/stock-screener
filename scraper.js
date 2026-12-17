@@ -324,14 +324,14 @@ function featuresAt(bars, i) {
   if (!bar || i < 60) return null;
   const close = bar[3];
   if (close < 10) return null;
-  const closes = [], highs = [], vols = [], values = [], ranges = [];
+  const closes = [], highs = [], lows = [], vols = [], values = [], ranges = [];
   // 取最近 60 筆有資料的交易日（容忍個別來源缺漏日），但跨度不可太長
   let earliest = i;
   for (let k = i; k >= 0 && closes.length < 60; k--) {
     const b = bars[k];
     if (!b) continue;
     earliest = k;
-    closes.unshift(b[3]); highs.unshift(b[1]); vols.unshift(b[4]); values.unshift(b[5]);
+    closes.unshift(b[3]); highs.unshift(b[1]); lows.unshift(b[2]); vols.unshift(b[4]); values.unshift(b[5]);
     ranges.unshift(b[3] > 0 ? (b[1] - b[2]) / b[3] : 0);
   }
   if (closes.length < 60 || i - earliest > 78) return null;
@@ -339,6 +339,7 @@ function featuresAt(bars, i) {
   if (avgValue20 < 30000000) return null; // 20 日均成交金額 < 3 千萬剔除
   const ma5 = avg(closes.slice(-5));
   const ma20 = avg(closes.slice(-20));
+  const ma60 = avg(closes);
   const high60 = Math.max(...highs);
   const minClose60 = Math.min(...closes);
   const consHigh = Math.max(...highs.slice(-11, -1)); // 近 10 日（不含今日）整理區高點
@@ -346,6 +347,24 @@ function featuresAt(bars, i) {
   const volDry = avgVol20 > 0 ? avg(vols.slice(-5)) / avgVol20 : null;
   const volRatio = avgVol20 > 0 ? vols[59] / avgVol20 : null;
   const contraction = avg(ranges.slice(-50, -10)) > 0 ? avg(ranges.slice(-10)) / avg(ranges.slice(-50, -10)) : null;
+  // 三角收斂：近30日分三段，上緣（段高點）漸低、下緣（段低點）漸高、寬度收縮
+  const segH = [Math.max(...highs.slice(-30, -20)), Math.max(...highs.slice(-20, -10)), Math.max(...highs.slice(-10))];
+  const segL = [Math.min(...lows.slice(-30, -20)), Math.min(...lows.slice(-20, -10)), Math.min(...lows.slice(-10))];
+  const width1 = segH[0] - segL[0], width3 = segH[2] - segL[2];
+  const convergenceRatio = width1 > 0 ? width3 / width1 : null; // 越小收斂越明顯
+  const upperSlopePct = (segH[2] / segH[0] - 1) * 100;   // 上緣變化（負=壓低）
+  const lowerSlopePct = (segL[2] / segL[0] - 1) * 100;   // 下緣變化（正=墊高）
+  const distUpperPct = (close / segH[2] - 1) * 100;      // 距三角上緣（接近0=快突破）
+  // 近 3 日最重一根綠棒（洗盤）：跌幅與當日量比（對 20 日均量）
+  let washDropPct = null, washVolRatio = null, washDaysAgo = null;
+  for (let k = Math.max(1, i - 2); k <= i; k++) {
+    if (!bars[k] || !bars[k - 1]) continue;
+    const chg = (bars[k][3] / bars[k - 1][3] - 1) * 100;
+    if (washDropPct === null || chg < washDropPct) {
+      washDropPct = chg; washDaysAgo = i - k;
+      washVolRatio = avgVol20 > 0 ? bars[k][4] / avgVol20 : null;
+    }
+  }
   let inst5 = 0, instDays = 0, instBuyDays = 0;
   for (let k = i - 4; k <= i; k++) {
     const net = bars[k] ? bars[k][6] : null;
@@ -361,6 +380,9 @@ function featuresAt(bars, i) {
     breakoutPct: (close / consHigh - 1) * 100,
     aboveMa5Pct: (close / ma5 - 1) * 100,
     aboveMa20Pct: (close / ma20 - 1) * 100,
+    aboveMa60Pct: (close / ma60 - 1) * 100,
+    washDropPct, washVolRatio, washDaysAgo,
+    convergenceRatio, upperSlopePct, lowerSlopePct, distUpperPct,
     contraction, volDry, volRatio,
     inst5Ratio: instDays && avgVol20 > 0 ? (inst5 / (avgVol20 * 5)) * 100 : null,
     instBuyDays,
@@ -469,6 +491,52 @@ function pickAt(ctx, i, strategyKey, excludeCodes) {
   const result = { signalDate: dates[i], universeCount, hardCount, relaxed: level, ranked: ordered };
   ctx._pickCache[cacheKey] = result;
   return result;
+}
+
+// 型態選股：前波拉升後三角收斂（上緣壓低、下緣墊高、寬度收縮、量縮），如仁大資訊 7767
+function pickPattern(ctx, i) {
+  const { dates, series, names } = ctx;
+  const out = [];
+  let universeCount = 0;
+  for (const [code, bars] of Object.entries(series)) {
+    if (code === '0050') continue;
+    const f = featuresAt(bars, i);
+    if (!f) continue;
+    universeCount++;
+    if (f.peakGainPct < 35) continue;                        // 前波先拉一波
+    if (f.pullbackPct < 5 || f.pullbackPct > 35) continue;   // 自高點適度回檔整理
+    if (f.aboveMa60Pct <= 0) continue;                       // 長線趨勢未壞
+    if (f.convergenceRatio === null || f.convergenceRatio > 0.75) continue; // 三角寬度明顯收縮
+    if (f.upperSlopePct > 1) continue;                       // 上緣未再墊高（壓低或持平）
+    if (f.lowerSlopePct < -1) continue;                      // 下緣未再破低（墊高或持平）
+    if (f.volDry !== null && f.volDry > 1.1) continue;       // 整理量縮
+    const parts = {
+      '三角收斂': Math.round(clamp01((0.85 - f.convergenceRatio) / 0.55) * 100),
+      '上緣壓低': Math.round(clamp01(-f.upperSlopePct / 15) * 100),
+      '下緣墊高': Math.round(clamp01(f.lowerSlopePct / 15) * 100),
+      '前波漲幅': Math.round(clamp01(f.peakGainPct / 90) * 100),
+      '接近上緣': Math.round(clamp01((f.distUpperPct + 12) / 12) * 100),
+      '量能收縮': f.volDry === null ? 50 : Math.round(clamp01((1.1 - f.volDry) / 0.7) * 100),
+      '法人買超': f.inst5Ratio === null ? 50 : Math.round(clamp01((f.inst5Ratio + 5) / 20) * 100),
+    };
+    const weights = { '三角收斂': 0.24, '上緣壓低': 0.14, '下緣墊高': 0.14, '前波漲幅': 0.14, '接近上緣': 0.14, '量能收縮': 0.10, '法人買超': 0.10 };
+    const score = Math.round(Object.entries(weights).reduce((sum, [k, w]) => sum + parts[k] * w, 0));
+    out.push({
+      code, name: (names[code] || {}).name || code, market: (names[code] || {}).market || '',
+      industry: (names[code] || {}).industry || '其他', close: f.close, score, parts,
+      features: {
+        peakGainPct: round(f.peakGainPct, 1), pullbackPct: round(f.pullbackPct, 1),
+        aboveMa20Pct: round(f.aboveMa20Pct, 1), aboveMa60Pct: round(f.aboveMa60Pct, 1),
+        convergenceRatio: round(f.convergenceRatio), upperSlopePct: round(f.upperSlopePct, 1),
+        lowerSlopePct: round(f.lowerSlopePct, 1), distUpperPct: round(f.distUpperPct, 1),
+        washDropPct: round(f.washDropPct, 2), washVolRatio: round(f.washVolRatio),
+        volDry: round(f.volDry), changePct: round(f.changePct, 2),
+        ret5Pct: round(f.ret5Pct, 1), inst5Ratio: round(f.inst5Ratio, 1),
+      },
+    });
+  }
+  out.sort((a, b) => b.score - a.score || a.code.localeCompare(b.code));
+  return { signalDate: dates[i], universeCount, list: out };
 }
 
 // ---------- 批次結算（成績單與回測共用）----------
@@ -657,6 +725,9 @@ async function main() {
   }
   writeJson(STATE_FILE, state);
 
+  const pattern = pickPattern(ctx, lastIdx);
+  console.log(`型態選股：基本合格 ${pattern.universeCount} 檔，符合型態 ${pattern.list.length} 檔，前段 ${pattern.list.slice(0, 12).map((p) => p.code + p.name).join('、')}`);
+
   // 成績單（由凍結批次結算）
   const scoreboard = state.batches.slice().sort((a, b) => b.signalDate.localeCompare(a.signalDate)).map((b) => {
     const idx = dates.indexOf(b.signalDate);
@@ -682,6 +753,7 @@ async function main() {
   for (const key of Object.keys(STRATEGIES)) {
     for (const p of [...strategies[key].picks, ...strategies[key].candidates]) klineCodes.add(p.code);
   }
+  for (const p of pattern.list.slice(0, 24)) klineCodes.add(p.code);
   const klines = {};
   for (const code of klineCodes) {
     const bars = series[code] || [];
@@ -717,6 +789,7 @@ async function main() {
       failedDays: Object.entries(failed).map(([date, reason]) => ({ date, reason })),
     },
     strategies,
+    pattern,
     sectors: sectorStrength(ctx, lastIdx),
     scoreboard,
     backtest,
