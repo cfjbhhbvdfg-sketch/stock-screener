@@ -446,7 +446,7 @@ function pickAt(ctx, i, strategyKey, excludeCodes) {
       score,
       parts,
       features: {
-        pullbackPct: round(x.f.pullbackPct, 1), breakoutPct: round(x.f.breakoutPct, 1),
+        pullbackPct: round(x.f.pullbackPct, 1), breakoutPct: round(x.f.breakoutPct, 1), changePct: round(x.f.changePct, 2),
         peakGainPct: round(x.f.peakGainPct, 1), ret5Pct: round(x.f.ret5Pct, 1),
         aboveMa5Pct: round(x.f.aboveMa5Pct, 1), contraction: round(x.f.contraction),
         volRatio: round(x.f.volRatio), inst5Ratio: round(x.f.inst5Ratio, 1),
@@ -466,7 +466,7 @@ function pickAt(ctx, i, strategyKey, excludeCodes) {
     }
     ordered = [...picked, ...rest];
   }
-  const result = { signalDate: dates[i], universeCount, hardCount, relaxed: level, ranked: ordered.slice(0, PICKS_PER_STRATEGY + CANDIDATES_PER_STRATEGY) };
+  const result = { signalDate: dates[i], universeCount, hardCount, relaxed: level, ranked: ordered };
   ctx._pickCache[cacheKey] = result;
   return result;
 }
@@ -638,7 +638,8 @@ async function main() {
     strategies[key] = {
       label: STRATEGIES[key].label, hold: STRATEGIES[key].hold, tpPct: STRATEGIES[key].tpPct,
       signalDate: dataDate, universeCount, hardCount, relaxed,
-      picks: ranked.slice(0, PICKS_PER_STRATEGY), candidates: ranked.slice(PICKS_PER_STRATEGY),
+      picks: ranked.slice(0, PICKS_PER_STRATEGY), candidates: ranked.slice(PICKS_PER_STRATEGY, PICKS_PER_STRATEGY + CANDIDATES_PER_STRATEGY),
+      fullList: ranked.map((r) => ({ code: r.code, name: r.name, market: r.market, industry: r.industry, close: r.close, score: r.score, changePct: r.features.changePct, pullbackPct: r.features.pullbackPct, ret5Pct: r.features.ret5Pct })),
     };
     if (key === 'vcp') vcpPickCodes = new Set(strategies[key].picks.map((p) => p.code));
     console.log(`${STRATEGIES[key].label}：基本合格 ${universeCount} 檔，通過硬條件 ${hardCount} 檔，入選 ${strategies[key].picks.map((p) => p.code + p.name).join('、')}`);

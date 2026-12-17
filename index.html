@@ -54,6 +54,7 @@
 </header>
 <nav id="tabs">
   <button data-tab="today" class="active">今日名單</button>
+  <button data-tab="fulllist">完整名單</button>
   <button data-tab="scoreboard">成績單</button>
   <button data-tab="sectors">族群強弱</button>
   <button data-tab="watchlist">自選股</button>
@@ -65,7 +66,7 @@
 <script>
 'use strict';
 let DATA = null;
-let state = { tab: 'today', strategy: 'vcp', priceMin: null, priceMax: null };
+let state = { tab: 'today', strategy: 'vcp', priceMin: null, priceMax: null, sortFull: 'score' };
 const PRICE_RANGES = [
   { label: '全部價格', min: null, max: null },
   { label: '50元以下', min: null, max: 50 },
@@ -106,6 +107,7 @@ function setPriceCustom(v, which) {
   render();
 }
 function setStrategy(key) { state.strategy = key; render(); }
+function setSortFull(v) { state.sortFull = v; render(); }
 
 function reasonHtml(p) {
   if (!p.parts) return '';
@@ -160,6 +162,35 @@ function batchHtml(b, showPicks) {
     <div class="meta">同期加權 ${pct(b.taiexPct)}｜0050 ${pct(b.etf0050Pct)}｜超額 vs 加權 ${b.excessVsTaiex ?? '—'}pp｜vs 0050 ${b.excessVs0050 ?? '—'}pp｜計入 ${b.includedCount ?? '—'} 檔・勝 ${b.winCount ?? '—'} 檔${b.completed ? '・已完成' : '・進行中'}</div>
     ${showPicks ? `<div class="tablewrap"><table><tr><th>股票</th><th>產業</th><th>訊號收盤</th><th>進場</th><th>出場/最新</th><th>狀態</th><th>報酬</th></tr>${rows}</table></div>` : ''}
   </div>`;
+}
+
+function renderFullList() {
+  const s = DATA.strategies[state.strategy];
+  const pickCodes = new Set(s.picks.map((p) => p.code));
+  const candCodes = new Set(s.candidates.map((p) => p.code));
+  const base = (s.fullList && s.fullList.length)
+    ? s.fullList.map((p, i) => ({ ...p, rank: i + 1 }))
+    : [...s.picks, ...s.candidates].map((p, i) => ({ code: p.code, name: p.name, market: p.market, industry: p.industry, close: p.close, score: p.score, changePct: p.features ? p.features.changePct : null, pullbackPct: p.features ? p.features.pullbackPct : null, ret5Pct: p.features ? p.features.ret5Pct : null, rank: i + 1 }));
+  let rows = base.filter((p) => inPrice(p.close));
+  if (state.sortFull === 'priceAsc') rows = [...rows].sort((a, b) => a.close - b.close);
+  else if (state.sortFull === 'priceDesc') rows = [...rows].sort((a, b) => b.close - a.close);
+  else if (state.sortFull === 'changeDesc') rows = [...rows].sort((a, b) => (b.changePct ?? -999) - (a.changePct ?? -999));
+  const sortBtn = (v, label) => `<button class="chip ${state.sortFull === v ? 'active' : ''}" onclick="setSortFull('${v}')">${label}</button>`;
+  const body = rows.map((p) => `<tr>
+    <td>${p.rank}</td><td>${esc(p.code)}</td><td>${esc(p.name)}</td><td>${esc(p.industry)}</td>
+    <td>${p.close}</td><td class="${cls(p.changePct)}">${pct(p.changePct)}</td>
+    <td class="${cls(p.ret5Pct)}">${pct(p.ret5Pct)}</td><td>${p.pullbackPct ?? '—'}%</td><td>${p.score}</td>
+    <td>${pickCodes.has(p.code) ? '入選' : candCodes.has(p.code) ? '候補' : ''}</td>
+    <td><button class="small" onclick="toggleWatch('${p.code}')">${watchlist().includes(p.code) ? '移除自選' : '加入自選'}</button></td></tr>`).join('');
+  return `
+    <div class="toolbar">
+      ${Object.entries(DATA.strategies).map(([key, v]) =>
+        `<button class="chip ${state.strategy === key ? 'active' : ''}" onclick="setStrategy('${key}')">${v.label}</button>`).join('')}
+    </div>
+    <p class="muted">訊號日期 ${s.signalDate}，${s.label}通過硬條件完整名單共 ${base.length} 檔（基本合格 ${s.universeCount} 檔${s.hardCount ? `，通過硬條件 ${s.hardCount} 檔` : ''}），前 ${s.picks.length} 名入選、接續 ${s.candidates.length} 名候補。${s.fullList ? '' : '目前資料為舊格式，只顯示入選＋候補，下次更新後顯示完整名單。'}</p>
+    <div class="toolbar">${sortBtn('score', '依分數')}${sortBtn('priceAsc', '價格低→高')}${sortBtn('priceDesc', '價格高→低')}${sortBtn('changeDesc', '漲幅高→低')}</div>
+    ${priceToolbar(`顯示 ${rows.length}/${base.length} 檔`)}
+    <div class="tablewrap"><table><tr><th>排名</th><th>代號</th><th>名稱</th><th>產業</th><th>收盤</th><th>漲跌</th><th>近5日</th><th>回檔</th><th>分數</th><th>狀態</th><th></th></tr>${body}</table></div>`;
 }
 
 function renderScoreboard() {
@@ -235,7 +266,7 @@ function showKline(code, name) {
 
 function render() {
   if (!DATA) return;
-  const views = { today: renderToday, scoreboard: renderScoreboard, sectors: renderSectors, watchlist: renderWatchlist };
+  const views = { today: renderToday, fulllist: renderFullList, scoreboard: renderScoreboard, sectors: renderSectors, watchlist: renderWatchlist };
   $('#app').innerHTML = views[state.tab]();
 }
 
