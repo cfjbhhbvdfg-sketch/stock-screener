@@ -1235,6 +1235,11 @@ async function main() {
   for (const p of pattern.list) klineCodes.add(p.code);
   for (const p of chips.list) klineCodes.add(p.code);
   for (const b of scoreboard) for (const p of (b.picks || [])) klineCodes.add(p.code);
+  // 完整名單全部股票也要有圖表：只存還原日K 90根（lite），控制 data.json 大小
+  const liteCodes = new Set();
+  for (const key of Object.keys(STRATEGIES)) {
+    for (const p of (strategies[key].fullList || [])) if (!klineCodes.has(p.code)) liteCodes.add(p.code);
+  }
   const klines = {};
   const klineList = [...klineCodes];
   for (let s0 = 0; s0 < klineList.length; s0 += 5) {
@@ -1254,7 +1259,24 @@ async function main() {
     }));
     await sleep(300);
   }
-  console.log(`K線完成：${Object.keys(klines).length} 檔，還原成功 ${Object.values(klines).filter((k) => k.adj).length} 檔`);
+  const liteList = [...liteCodes];
+  for (let s0 = 0; s0 < liteList.length; s0 += 10) {
+    await Promise.all(liteList.slice(s0, s0 + 10).map(async (code) => {
+      try {
+        const bars = await fetchAdjustedBars(code, (history.names[code] || {}).market);
+        klines[code] = { adj: true, d: bars.slice(-90), w: [], m: [] };
+      } catch (e) {
+        const bars = series[code] || [];
+        const daily = dates.slice(-90).map((d, k) => {
+          const b = bars[lastIdx - 89 + k];
+          return b ? [d, b[0], b[1], b[2], b[3], b[4]] : null;
+        }).filter(Boolean);
+        klines[code] = { adj: false, d: daily, w: [], m: [] };
+      }
+    }));
+    await sleep(200);
+  }
+  console.log(`K線完成：${Object.keys(klines).length} 檔（完整名單 lite ${liteList.length} 檔），還原成功 ${Object.values(klines).filter((k) => k.adj).length} 檔`);
 
   // 圖卡基本面＋入選日標記（▲）：入選日來自任一策略凍結批次訊號日
   const cardCodes = [...new Set(Object.values(strategies).flatMap((s) => [...s.picks, ...s.candidates].map((p) => p.code)))];
