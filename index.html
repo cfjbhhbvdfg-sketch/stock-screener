@@ -245,7 +245,7 @@ function fmtLots(v) {
 function fmtVol(v) { return fmtLots(v).replace(/^\+/, ''); }
 function boxCls(v) { return v === null || v === undefined || v === 0 ? 'neu' : v > 0 ? 'pos' : 'neg'; }
 
-function stockCard(p, rank) {
+function stockCard(p, rank, extraHtml, hideMeta) {
   const f = p.features || {};
   const fund = p.fund || {};
   const hot = f.ret60Pct !== null && f.ret60Pct !== undefined && f.ret60Pct > 100;
@@ -256,16 +256,13 @@ function stockCard(p, rank) {
     </div>
     ${hot ? `<span class="hot">過熱　60日 +${Math.round(f.ret60Pct)}%</span>` : ''}
     <canvas class="cardchart" data-code="${esc(p.code)}" data-pickdates="${esc((p.pickDates || []).join(','))}"></canvas>
-    <div class="infoboxes">
-      <div class="infobox ${boxCls(f.changePct)}"><div class="k">盤面</div>收 ${p.close} ${pct(f.changePct)}<br>成交量 ${fmtVol(f.volumeLots)}</div>
       <div class="infobox ${boxCls(f.inst5NetLots)}"><div class="k">籌碼</div>5日 ${fmtLots(f.inst5NetLots)} / ${f.inst5BuyDays ?? '—'}天<br>20日 ${fmtLots(f.inst20NetLots)} / ${f.inst20BuyDays ?? '—'}天</div>
       <div class="infobox ${boxCls(fund.revYoY)}"><div class="k">基本面</div>營收Y/M ${pct(fund.revYoY)} / ${pct(fund.revMoM)}<br>EPS公告變動 ${pct(fund.epsYoY)}${fund.epsQuarter ? `（${esc(fund.epsQuarter)}）` : ''}</div>
     </div>
-    <div class="vmeta">分數 ${p.score}｜觸發價 ${f.triggerPrice ?? '—'}（${f.triggerDistPct !== null && f.triggerDistPct !== undefined ? (f.triggerDistPct > 0 ? '+' : '') + f.triggerDistPct + '%' : '—'}）｜停損距 ${f.stopDistPct ?? '—'}%${stopTag(f.stopDistPct)}｜法人連買（近10日）${instBuyText(f)}</div>
+    ${extraHtml || ''}
+    ${hideMeta ? '' : `<div class="vmeta">分數 ${p.score}｜觸發價 ${f.triggerPrice ?? '—'}（${f.triggerDistPct !== null && f.triggerDistPct !== undefined ? (f.triggerDistPct > 0 ? '+' : '') + f.triggerDistPct + '%' : '—'}）｜停損距 ${f.stopDistPct ?? '—'}%${stopTag(f.stopDistPct)}｜法人連買（近10日）${instBuyText(f)}</div>`}
     ${reasonHtml(p)}
-    <div style="margin-top:8px;display:flex;gap:8px">
-      <button class="small" onclick="toggleChart('${p.code}','${esc(p.name)}')">K線大圖</button>
-    </div>${state.chartCode === p.code ? chartToolbar(p.code, p.name) : ''}</div>`;
+    </div>`;
 }
 
 function stratLabel(l) { return l === '族群連動' ? '相似股族群' : l; }
@@ -301,6 +298,15 @@ function batchHtml(b, showPicks) {
   </div>`;
 }
 
+state.fullSortKey = null; state.fullSortDir = -1;
+state.stopMin = null; state.stopMax = null;
+function setStopRange(min, max) { state.stopMin = min; state.stopMax = max; render(); }
+function setStopInput(which, v) { state[which] = v === '' ? null : Number(v); render(); }
+function setFullSort(key) {
+  if (state.fullSortKey === key) state.fullSortDir *= -1;
+  else { state.fullSortKey = key; state.fullSortDir = key === 'rank' || key === 'code' || key === 'name' || key === 'industry' ? 1 : -1; }
+  render();
+}
 function renderFullList() {
   const s = DATA.strategies[state.strategy];
   const pickCodes = new Set(s.picks.map((p) => p.code));
@@ -313,6 +319,16 @@ function renderFullList() {
   if (state.sortFull === 'priceAsc') rows = [...rows].sort((a, b) => a.close - b.close);
   else if (state.sortFull === 'priceDesc') rows = [...rows].sort((a, b) => b.close - a.close);
   else if (state.sortFull === 'changeDesc') rows = [...rows].sort((a, b) => (b.changePct ?? -999) - (a.changePct ?? -999));
+  if (state.fullSortKey) {
+    const k = state.fullSortKey, dir = state.fullSortDir;
+    rows = [...rows].sort((a, b) => {
+      const va = a[k], vb = b[k];
+      if (va === null || va === undefined) return 1;
+      if (vb === null || vb === undefined) return -1;
+      return (typeof va === 'string' ? va.localeCompare(vb, 'zh-Hant') : va - vb) * dir;
+    });
+  }
+  const th = (key, label) => `<th style="cursor:pointer;user-select:none" onclick="setFullSort('${key}')">${label}${state.fullSortKey === key ? (state.fullSortDir === 1 ? ' ▲' : ' ▼') : ''}</th>`;
   const sortBtn = (v, label) => `<button class="chip ${state.sortFull === v ? 'active' : ''}" onclick="setSortFull('${v}')">${label}</button>`;
   const body = rows.map((p) => `<tr>
     <td>${p.rank}</td><td>${esc(p.code)}</td><td>${esc(p.name)}${changeTags(p, p.rank)}</td><td>${esc(p.industry)}</td>
@@ -320,7 +336,7 @@ function renderFullList() {
     <td class="${cls(p.ret5Pct)}">${pct(p.ret5Pct)}</td><td>${p.pullbackPct ?? '—'}%</td>
     <td>${p.stopDistPct ?? '—'}%${stopTag(p.stopDistPct)}</td><td>${instBuyText(p)}</td><td>${p.score}</td>
     <td>${pickCodes.has(p.code) ? '入選' : candCodes.has(p.code) ? '候補' : ''}</td>
-    <td><button class="small" onclick="toggleChart('${p.code}','${esc(p.name)}')">K線</button></td></tr>${chartRowHtml(p.code, p.name, 13)}`).join('');
+    <td><button class="small" onclick="toggleChart('${p.code}','${esc(p.name)}',null,'canvas')">K線</button></td></tr>${chartRowHtml(p.code, p.name, 13)}`).join('');
   return `
     <div class="toolbar">
       ${Object.entries(DATA.strategies).map(([key, v]) =>
@@ -329,7 +345,7 @@ function renderFullList() {
     ${state.industryFilter ? `<p class="muted">產業篩選：${esc(state.industryFilter)}（${indBase.length}/${base.length} 檔）<button class="small" onclick="setIndustryFilter(null)">清除</button></p>` : ''}
     <div class="toolbar">${sortBtn('score', '依分數')}${sortBtn('priceAsc', '價格低→高')}${sortBtn('priceDesc', '價格高→低')}${sortBtn('changeDesc', '漲幅高→低')}</div>
     ${priceToolbar(`顯示 ${rows.length}/${indBase.length} 檔${state.industryFilter ? `（產業篩選後，全部 ${base.length} 檔）` : ''}`)}
-    <div class="tablewrap"><table><tr><th>排名</th><th>代號</th><th>名稱</th><th>產業</th><th>收盤</th><th>漲跌</th><th>近5日</th><th>回檔</th><th>停損距</th><th>法人連買（近10日）</th><th>分數</th><th>狀態</th><th></th></tr>${body}</table></div>`;
+    <div class="tablewrap"><table><tr>${th('rank','排名')}${th('code','代號')}${th('name','名稱')}${th('industry','產業')}${th('close','收盤')}${th('changePct','漲跌')}${th('ret5Pct','近5日')}${th('pullbackPct','回檔')}${th('stopDistPct','停損距')}${th('instBuyRatio10','法人連買（近10日）')}${th('score','分數')}<th>狀態</th><th></th></tr>${body}</table></div>`;
 }
 
 function renderPattern() {
@@ -339,20 +355,14 @@ function renderPattern() {
   if (state.sortFull === 'priceAsc') rows = [...rows].sort((a, b) => a.close - b.close);
   else if (state.sortFull === 'priceDesc') rows = [...rows].sort((a, b) => b.close - a.close);
   const sortBtn = (v, label) => `<button class="chip ${state.sortFull === v ? 'active' : ''}" onclick="setSortFull('${v}')">${label}</button>`;
-  const body = rows.map((p) => { const f = p.features || {}; return `<tr>
-    <td>${p.rank}</td><td>${esc(p.code)}</td><td>${esc(p.name)}${changeTags(p, p.rank)}</td><td><canvas class="spark" width="120" height="40" data-code="${esc(p.code)}"></canvas></td><td>${esc(p.industry)}</td>
-    <td>${p.close}</td><td class="${cls(f.changePct)}">${pct(f.changePct)}</td>
-    <td>+${f.peakGainPct ?? '—'}%</td><td>${f.pullbackPct ?? '—'}%</td>
-    <td>${f.convergenceRatio ?? '—'}</td><td>${f.upperSlopePct ?? '—'}%</td>
-    <td>${f.lowerSlopePct ?? '—'}%</td><td>${f.distUpperPct ?? '—'}%</td>
-    <td>${f.triggerPrice ?? '—'}（${f.triggerDistPct !== null && f.triggerDistPct !== undefined ? (f.triggerDistPct > 0 ? '+' : '') + f.triggerDistPct + '%' : '—'}）</td>
-    <td>${f.stopDistPct ?? '—'}%${stopTag(f.stopDistPct)}</td><td>${instBuyText(f)}</td><td>${p.score}</td>
-    <td><button class="small" onclick="toggleChart('${p.code}','${esc(p.name)}')">K線</button></td></tr>
-    ${chartRowHtml(p.code, p.name, 18)}`; }).join('');
+  const cards = rows.map((p) => {
+    const f = p.features || {};
+    return stockCard(p, p.rank, '', true);
+  }).join('');
   return `
     <div class="toolbar">${sortBtn('score', '依分數')}${sortBtn('priceAsc', '價格低→高')}${sortBtn('priceDesc', '價格高→低')}</div>
     ${priceToolbar(`顯示 ${rows.length}/${pat.list.length} 檔`)}
-    <div class="tablewrap"><table><tr><th>排名</th><th>代號</th><th>名稱</th><th>走勢</th><th>產業</th><th>收盤</th><th>漲跌</th><th>前波漲幅</th><th>回檔</th><th>收斂比</th><th>上緣變化</th><th>下緣變化</th><th>距上緣</th><th>觸發價</th><th>停損距</th><th>法人連買（近10日）</th><th>分數</th><th></th></tr>${body}</table></div>`;
+    <div class="cardgrid">${cards || '<p class="muted">此價格區間無型態股</p>'}</div>`;
 }
 
 
@@ -429,16 +439,17 @@ function renderSearch(q) {
 }
 
 let klineState = { code: null, name: '', period: 'd' };
-state.chartCode = null; state.chartPeriod = 'd'; state.chartName = '';
+state.chartCode = null; state.chartPeriod = 'd'; state.chartName = ''; state.chartSource = 'tv';
 function chartToolbar(code, name) {
-  return `<div class="toolbar">${['d','w','m'].map((v) => `<button class="chip ${state.chartPeriod === v ? 'active' : ''}" onclick="toggleChart('${code}','${esc(name)}','${v}')">${{d:'日K',w:'週K',m:'月K'}[v]}</button>`).join('')}<span class="muted">${esc(code)} ${esc(name)}</span></div><div id="tvChart" style="height:540px"></div><canvas id="inlineCanvas" width="1000" height="320" style="display:none"></canvas>`;
+  return `<div class="toolbar">${['d','w','m'].map((v) => `<button class="chip ${state.chartPeriod === v ? 'active' : ''}" onclick="toggleChart('${code}','${esc(name)}','${v}')">${{d:'日K',w:'週K',m:'月K'}[v]}</button>`).join('')}<span class="muted">${esc(code)} ${esc(name)}</span></div><div id="tvChart" style="height:380px"></div><canvas id="inlineCanvas" width="1000" height="320" style="display:none"></canvas>`;
 }
 function chartRowHtml(code, name, colspan) {
   return state.chartCode === code ? `<tr><td colspan="${colspan}">${chartToolbar(code, name)}</td></tr>` : '';
 }
-function toggleChart(code, name, period) {
+function toggleChart(code, name, period, source) {
   if (period) state.chartPeriod = period;
   else state.chartCode = state.chartCode === code ? null : code;
+  if (source) state.chartSource = source;
   state.chartName = name;
   render();
   if (state.chartCode) drawInlineChart();
@@ -451,6 +462,19 @@ function tvSymbol(code) {
 function drawInlineChart() {
   const box = document.getElementById('tvChart');
   if (!box) return;
+  if (state.chartSource === 'canvas') {
+    box.style.display = 'none';
+    const cv0 = document.getElementById('inlineCanvas');
+    if (!cv0) return;
+    cv0.style.display = ''; cv0.style.height = '300px';
+    const raw0 = DATA.klines[state.chartCode];
+    const data0 = Array.isArray(raw0) ? { adj: false, d: raw0, w: [], m: [] } : raw0;
+    const bars0 = data0 && data0[state.chartPeriod];
+    const ctx0 = cv0.getContext('2d');
+    if (!bars0 || !bars0.length) { ctx0.fillStyle = '#5b6b85'; ctx0.font = '16px sans-serif'; ctx0.fillText('無 K 線資料（僅入選、候補、型態、籌碼與成績單個股提供）', 20, 40); return; }
+    drawChart(cv0, bars0);
+    return;
+  }
   const fallback = () => {
     box.style.display = 'none';
     const cv = document.getElementById('inlineCanvas');
