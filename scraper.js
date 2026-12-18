@@ -23,7 +23,7 @@ const PICKS_PER_STRATEGY = 12; // 每策略入選檔數
 const CANDIDATES_PER_STRATEGY = 16; // 每策略候補檔數
 const STRATEGIES = {
   vcp: { label: '收斂突破', hold: 14, tpPct: 25 },
-  theme: { label: '族群連動', hold: 10, tpPct: 35 },
+  theme: { label: '相似股族群', hold: 10, tpPct: 35 },
 };
 
 const INDUSTRY_MAP = {
@@ -370,6 +370,12 @@ function featuresAt(bars, i) {
     const net = bars[k] ? bars[k][6] : null;
     if (net !== null && net !== undefined) { inst5 += net; instDays++; if (net > 0) instBuyDays++; }
   }
+  // 法人近 20 日淨買超（張）與買超天數（圖卡籌碼盒）
+  let inst20 = 0, inst20Days = 0, inst20BuyDays = 0;
+  for (let k = i - 19; k <= i; k++) {
+    const net = bars[k] ? bars[k][6] : null;
+    if (net !== null && net !== undefined) { inst20 += net; inst20Days++; if (net > 0) inst20BuyDays++; }
+  }
   // 法人近 10 日連買：買超天數占比（持續性，不只看買超金額比）
   let instDays10 = 0, instBuyDays10 = 0;
   for (let k = i - 9; k <= i; k++) {
@@ -400,6 +406,10 @@ function featuresAt(bars, i) {
     contraction, volDry, volRatio,
     inst5Ratio: instDays && avgVol20 > 0 ? (inst5 / (avgVol20 * 5)) * 100 : null,
     instBuyDays,
+    ret60Pct: (close / closes[0] - 1) * 100,
+    volumeLots: vols[59] / 1000,
+    inst5NetLots: instDays ? inst5 / 1000 : null, inst5BuyDays: instBuyDays, inst5Days: instDays,
+    inst20NetLots: inst20Days ? inst20 / 1000 : null, inst20BuyDays, inst20Days,
     instBuyDays10, instDays10,
     instBuyRatio10: instDays10 ? instBuyDays10 / instDays10 : null,
     ma20, high5, low20, triggerPrice, supportPrice, stopPrice, stopDistPct, triggerDistPct,
@@ -506,6 +516,9 @@ function pickAt(ctx, i, strategyKey, excludeCodes, variant) {
         aboveMa5Pct: round(x.f.aboveMa5Pct, 1), contraction: round(x.f.contraction),
         volRatio: round(x.f.volRatio), inst5Ratio: round(x.f.inst5Ratio, 1),
         instBuyDays10: x.f.instBuyDays10, instDays10: x.f.instDays10, instBuyRatio10: round(x.f.instBuyRatio10),
+        ret60Pct: round(x.f.ret60Pct, 1), volumeLots: round(x.f.volumeLots, 0),
+        inst5NetLots: round(x.f.inst5NetLots, 0), inst5BuyDays: x.f.inst5BuyDays, inst5Days: x.f.inst5Days,
+        inst20NetLots: round(x.f.inst20NetLots, 0), inst20BuyDays: x.f.inst20BuyDays, inst20Days: x.f.inst20Days,
         triggerPrice: round(x.f.triggerPrice), triggerDistPct: round(x.f.triggerDistPct, 1),
         supportPrice: round(x.f.supportPrice), stopPrice: round(x.f.stopPrice), stopDistPct: round(x.f.stopDistPct, 1),
         industryRet5Pct: round(industryMedian[x.industry], 1),
@@ -857,6 +870,250 @@ function computeChange(prevCodes, code, rank, prevPickCount, streak) {
   };
 }
 
+
+// ---------- 籌碼篩選（近似版）----------
+// 全市場券商分點每日資料無免費合法管道（FinMind 分點為 Sponsor 付費、
+// 證交所買賣日報表有驗證碼且一次一檔），故以三大法人分項＋集保大戶替代，
+// 名單不會與分點版相同。條件對照見 index.html 籌碼頁說明。
+
+// 三大法人分項（股）: { code: [外資, 投信, 自營商] }
+async function fetchTwseInstParts(dateStr) {
+  const ymd = dateStr.replace(/-/g, '');
+  const url = `https://www.twse.com.tw/rwd/zh/fund/T86?date=${ymd}&selectType=ALLBUT0999&response=json`;
+  const json = await fetchJson(url);
+  if (!json || json.stat !== 'OK' || !Array.isArray(json.data)) return null;
+  if (json.date && json.date !== ymd) return null;
+  const ix = (name) => json.fields.findIndex((x) => x === name);
+  const fIx = ix('外陸資買賣超股數(不含外資自營商)'), fdIx = ix('外資自營商買賣超股數');
+  const tIx = ix('投信買賣超股數'), dIx = ix('自營商買賣超股數');
+  if (fIx < 0 || tIx < 0 || dIx < 0) return null;
+  const out = {};
+  for (const r of json.data) {
+    const code = String(r[0]).trim();
+    if (!isOrdinaryStock(code)) continue;
+    out[code] = [(num(r[fIx]) || 0) + (fdIx >= 0 ? num(r[fdIx]) || 0 : 0), num(r[tIx]) || 0, num(r[dIx]) || 0];
+  }
+  return out;
+}
+
+async function fetchTpexInstParts(dateStr) {
+  const url = `https://www.tpex.org.tw/www/zh-tw/insti/dailyTrade?date=${rocDate(dateStr)}&type=Daily&sect=EW`;
+  const json = await fetchJson(url);
+  const table = json && json.tables && json.tables[0];
+  if (!table || !table.data || table.data.length === 0) return null;
+  if (table.date && table.date !== rocDate(dateStr)) return null;
+  // 欄位為 7 組買/賣/超：外資(不含自營)、外資自營、外資合計、投信、自營自行、自營避險、自營合計
+  // 買賣超欄索引 4,7,10,13,16,19,22；取外資合計(10)、投信(13)、自營合計(22)
+  if (table.fields.length < 24) return null;
+  const out = {};
+  for (const r of table.data) {
+    const code = String(r[0]).trim();
+    if (!isOrdinaryStock(code)) continue;
+    out[code] = [num(r[10]) || 0, num(r[13]) || 0, num(r[22]) || 0];
+  }
+  return out;
+}
+
+// 補齊近 10 個交易日法人分項，存 state.instParts = { date: { code: [f,t,d] } }
+async function updateInstParts(state, dates) {
+  state.instParts = state.instParts || {};
+  const want = dates.slice(-10);
+  const missing = want.filter((d) => !state.instParts[d]);
+  for (const date of missing) {
+    try {
+      const [tw, tp] = await Promise.all([
+        fetchTwseInstParts(date).catch(() => null),
+        fetchTpexInstParts(date).catch(() => null),
+      ]);
+      if (tw || tp) state.instParts[date] = { ...(tw || {}), ...(tp || {}) };
+      else console.log(`法人分項 ${date} 抓取失敗，下次重試`);
+    } catch (e) { console.log(`法人分項 ${date} 失敗:`, e.message); }
+    await sleep(REQUEST_DELAY_MS);
+  }
+  for (const d of Object.keys(state.instParts)) if (!want.includes(d)) delete state.instParts[d];
+  return Object.keys(state.instParts).sort();
+}
+
+// 集保股權分散表：大戶＝持股分級 15（1,000,001 股以上，千張大戶）；16 差異調整、17 合計
+async function fetchTdccSnapshot() {
+  const res = await fetch('https://opendata.tdcc.com.tw/getOD.ashx?id=1-5', {
+    headers: { 'User-Agent': 'Mozilla/5.0 (compatible; stock-screener/1.0)' },
+    signal: AbortSignal.timeout(60000),
+  });
+  if (!res.ok) throw new Error('HTTP ' + res.status);
+  const text = await res.text();
+  return parseTdccCsv(text);
+}
+
+function parseTdccCsv(text) {
+  const lines = text.replace(/^﻿/, '').split(/\r?\n/);
+  let date = null;
+  const data = {};
+  for (let i = 1; i < lines.length; i++) {
+    const p = lines[i].split(',');
+    if (p.length < 6 || p[2].trim() !== '15') continue;
+    const code = p[1].trim();
+    if (!/^[1-9]\d{3}$/.test(code)) continue;
+    if (!date) { const d = p[0].trim(); date = `${d.slice(0, 4)}-${d.slice(4, 6)}-${d.slice(6, 8)}`; }
+    data[code] = [num(p[5]), num(p[3])]; // [大戶占率%, 大戶人數]
+  }
+  if (!date || Object.keys(data).length === 0) return null;
+  return { date, data };
+}
+
+async function updateTdcc(state) {
+  state.tdccSnapshots = state.tdccSnapshots || [];
+  try {
+    const snap = await fetchTdccSnapshot();
+    if (snap && !state.tdccSnapshots.some((s) => s.date === snap.date)) {
+      state.tdccSnapshots.push(snap);
+      console.log(`集保大戶快照新增 ${snap.date}，${Object.keys(snap.data).length} 檔`);
+    }
+  } catch (e) { console.log('集保資料抓取失敗（沿用既有快照）:', e.message); }
+  state.tdccSnapshots.sort((a, b) => a.date.localeCompare(b.date));
+  state.tdccSnapshots = state.tdccSnapshots.slice(-8);
+  return state.tdccSnapshots;
+}
+
+// 籌碼篩選 6 條件（替代定義，見頁面說明）
+function pickChips(ctx, i, instParts, tdccSnapshots) {
+  const { dates, names, series } = ctx;
+  const feats = featsAt(ctx, i);
+  const universeCount = feats.length;
+  const partDates = dates.slice(Math.max(0, i - 4), i + 1); // 近 5 個交易日
+  const snaps = (tdccSnapshots || []).slice().sort((a, b) => a.date.localeCompare(b.date));
+  const tdccLatest = snaps.length ? snaps[snaps.length - 1] : null;
+  const tdccBase = snaps.length >= 5 ? snaps[snaps.length - 5] : (snaps.length >= 2 ? snaps[0] : null);
+  const tdccPending = !tdccBase; // 不足 2 週無法算變化，條件不擋名單、分開計數
+  const counts = { streak: 0, multi: 0, ratio: 0, belowAvg: 0, tdccPct: 0, tdccPeople: 0 };
+  const list = [];
+  for (const { code, f, industry } of feats) {
+    const bars = series[code];
+    // 1. 連續買超 >=3 日不可中斷 + 近5日法人淨買金額 >=100 萬
+    let streak = 0;
+    for (let k = i; k >= 0; k--) {
+      const net = bars[k] ? bars[k][6] : null;
+      if (net !== null && net !== undefined && net > 0) streak++; else break;
+    }
+    let netAmt5 = 0, amt5 = 0, wAvgNum = 0, wAvgDen = 0;
+    for (let k = i - 4; k <= i; k++) {
+      const b = bars[k]; if (!b) continue;
+      const net = b[6];
+      if (net !== null && net !== undefined) {
+        netAmt5 += net * b[3];
+        if (net > 0) { wAvgNum += net * b[3]; wAvgDen += net; }
+      }
+      amt5 += b[5] || 0;
+    }
+    const c1 = streak >= 3 && netAmt5 >= 1000000;
+    // 2. 多方同買：近5日外資/投信/自營至少 2 方累計淨買超
+    const partSum = [0, 0, 0];
+    let partDays = 0;
+    for (const d of partDates) {
+      const p = instParts && instParts[d] && instParts[d][code];
+      if (p) { partDays++; partSum[0] += p[0]; partSum[1] += p[1]; partSum[2] += p[2]; }
+    }
+    const parties = partSum.filter((v) => v > 0).length;
+    const c2 = partDays >= 3 && parties >= 2;
+    // 3. 法人買超占比上升：近5日淨買金額/成交金額 > 前20日
+    let netAmtPrev = 0, amtPrev = 0;
+    for (let k = i - 24; k <= i - 5; k++) {
+      const b = bars[k]; if (!b) continue;
+      if (b[6] !== null && b[6] !== undefined) netAmtPrev += b[6] * b[3];
+      amtPrev += b[5] || 0;
+    }
+    const ratio5 = amt5 > 0 ? netAmt5 / amt5 : null;
+    const ratioPrev = amtPrev > 0 ? netAmtPrev / amtPrev : null;
+    const c3 = ratio5 !== null && ratioPrev !== null && ratio5 > ratioPrev;
+    // 4. 現價低於近5日法人買進均價（淨買超日收盤以淨買股數加權）
+    const buyAvg = wAvgDen > 0 ? wAvgNum / wAvgDen : null;
+    const c4 = buyAvg !== null && f.close < buyAvg;
+    // 5+6. 集保大戶占率/人數近4週上升/增加（不足4週用最早一週；僅1週待累積）
+    const cur = tdccLatest ? tdccLatest.data[code] : null;
+    const base = tdccBase ? tdccBase.data[code] : null;
+    const tdccPctChange = cur && base && cur[0] !== null && base[0] !== null ? cur[0] - base[0] : null;
+    const tdccPeopleChange = cur && base && cur[1] !== null && base[1] !== null ? cur[1] - base[1] : null;
+    const c5 = tdccPending ? null : (tdccPctChange !== null && tdccPctChange > 0);
+    const c6 = tdccPending ? null : (tdccPeopleChange !== null && tdccPeopleChange > 0);
+    if (c1) counts.streak++;
+    if (c2) counts.multi++;
+    if (c3) counts.ratio++;
+    if (c4) counts.belowAvg++;
+    if (c5) counts.tdccPct++;
+    if (c6) counts.tdccPeople++;
+    if (!(c1 && c2 && c3 && c4 && c5 !== false && c6 !== false)) continue;
+    list.push({
+      code, name: (names[code] || {}).name || code, market: (names[code] || {}).market || '',
+      industry, close: f.close, changePct: round(f.changePct, 2),
+      streak, netAmt5Wan: round(netAmt5 / 10000, 0), parties,
+      partyDetail: partSum.map((v) => round(v / 1000, 0)), // 各方近5日淨買（張）
+      ratioChangePp: ratio5 !== null && ratioPrev !== null ? round((ratio5 - ratioPrev) * 100, 2) : null,
+      buyAvg: round(buyAvg), distBuyAvgPct: buyAvg ? round((f.close / buyAvg - 1) * 100, 2) : null,
+      tdccPct: cur ? round(cur[0]) : null, tdccPctChange: round(tdccPctChange),
+      tdccPeople: cur ? cur[1] : null, tdccPeopleChange,
+      tdccPending,
+    });
+  }
+  list.sort((a, b) => (b.tdccPctChange ?? -Infinity) - (a.tdccPctChange ?? -Infinity) || b.netAmt5Wan - a.netAmt5Wan);
+  return {
+    signalDate: dates[i], universeCount, counts, list,
+    tdccDate: tdccLatest ? tdccLatest.date : null,
+    tdccBaseDate: tdccBase ? tdccBase.date : null,
+    tdccWeeks: snaps.length, tdccPending,
+    instPartDates: partDates.filter((d) => instParts && instParts[d]),
+  };
+}
+
+
+// ---------- 基本面（只顯示、不進評分；新條件先回測原則）----------
+// 月營收：TWSE t187ap05_L + TPEX mopsfin_t187ap05_O 全市場一次抓（含年增/月增）
+// EPS：FinMind TaiwanStockFinancialStatements 逐檔（單季基本每股盈餘），
+//      只取公告期限已過的季別（Q1/Q2/Q3 季末+45天、Q4 季末+90天），避免用到未公告資料
+async function fetchFundamentals(codes, dataDate) {
+  const map = {};
+  let revMonth = null, revCount = 0;
+  for (const url of ['https://openapi.twse.com.tw/v1/opendata/t187ap05_L',
+                     'https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap05_O']) {
+    try {
+      const rows = await fetchJson(url, 3);
+      for (const r of rows) {
+        const code = String(r['公司代號'] || '').trim();
+        if (!code) continue;
+        revCount++;
+        const ym = String(r['資料年月'] || '');
+        if (ym.length === 5) revMonth = `${Number(ym.slice(0, 3)) + 1911}-${ym.slice(3)}`;
+        map[code] = { ...(map[code] || {}),
+          revYoY: round(num(r['營業收入-去年同月增減(%)'])),
+          revMoM: round(num(r['營業收入-上月比較增減(%)'])) };
+      }
+    } catch (e) { console.log('月營收抓取失敗（該市場顯示 —）:', url, e.message); }
+  }
+  const startDate = addDays(dataDate, -550);
+  let epsOk = 0;
+  for (let s0 = 0; s0 < codes.length; s0 += 5) {
+    await Promise.all(codes.slice(s0, s0 + 5).map(async (code) => {
+      try {
+        const json = await fetchJson(
+          `https://api.finmindtrade.com/api/v4/data?dataset=TaiwanStockFinancialStatements&data_id=${code}&start_date=${startDate}`, 2);
+        const eps = (json.data || []).filter((r) => r.type === 'EPS')
+          .filter((r) => addDays(r.date, r.date.slice(5) === '12-31' ? 90 : 45) <= dataDate)
+          .sort((a, b) => a.date.localeCompare(b.date));
+        if (!eps.length) return;
+        const last = eps[eps.length - 1];
+        const prevYear = eps.find((r) => r.date === `${Number(last.date.slice(0, 4)) - 1}${last.date.slice(4)}`);
+        const q = { '03-31': 'Q1', '06-30': 'Q2', '09-30': 'Q3', '12-31': 'Q4' }[last.date.slice(5)] || '';
+        map[code] = { ...(map[code] || {}), eps: last.value,
+          epsQuarter: `${last.date.slice(0, 4)}${q}`,
+          epsYoY: prevYear && prevYear.value !== 0 ? round((last.value - prevYear.value) / Math.abs(prevYear.value) * 100) : null };
+        epsOk++;
+      } catch (e) { /* 單檔失敗顯示 — */ }
+    }));
+    await sleep(200);
+  }
+  console.log(`基本面：月營收 ${revCount} 檔（資料年月 ${revMonth}），EPS 成功 ${epsOk}/${codes.length} 檔`);
+  return { revMonth, map };
+}
+
 // ---------- 主流程 ----------
 async function main() {
   const started = Date.now();
@@ -916,15 +1173,27 @@ async function main() {
   pattern.list.forEach((p, i) => {
     p.change = computeChange(prevSource ? prevSource.pattern : null, p.code, i + 1, PICKS_PER_STRATEGY, null);
   });
+  // 籌碼篩選（近似版）：法人分項＋集保快照累積後篩選，不凍結、不進成績單
+  const partDatesAvail = await updateInstParts(state, dates);
+  const tdccSnapshots = await updateTdcc(state);
+  const chips = pickChips(ctx, lastIdx, state.instParts, tdccSnapshots);
+  chips.list.forEach((p, i) => {
+    const prevChips = prevSource ? prevSource.chips : null;
+    p.change = computeChange(prevChips, p.code, i + 1, prevChips ? prevChips.length : 0, null);
+  });
+  console.log(`籌碼篩選：基本合格 ${chips.universeCount} 檔，全符合 ${chips.list.length} 檔（連買 ${chips.counts.streak}、多方同買 ${chips.counts.multi}、占比上升 ${chips.counts.ratio}、低於買進均價 ${chips.counts.belowAvg}、大戶占率上升 ${chips.counts.tdccPct}、大戶人數增加 ${chips.counts.tdccPeople}），集保 ${chips.tdccDate || '無'} 累積 ${chips.tdccWeeks} 週，法人分項 ${partDatesAvail.length} 日`);
   if (!storedPrev || storedPrev.date !== dataDate) {
     state.prevLists = {
       date: dataDate,
       vcp: strategies.vcp.picks.concat(strategies.vcp.candidates).map((p) => p.code),
       theme: strategies.theme.picks.concat(strategies.theme.candidates).map((p) => p.code),
       pattern: pattern.list.map((p) => p.code),
+      chips: chips.list.map((p) => p.code),
       prev: prevSource,
     };
     writeJson(STATE_FILE, state);
+  } else {
+    writeJson(STATE_FILE, state); // 保存法人分項/集保快照累積
   }
   console.log(`型態選股：基本合格 ${pattern.universeCount} 檔，符合型態 ${pattern.list.length} 檔，前段 ${pattern.list.slice(0, 12).map((p) => p.code + p.name).join('、')}`);
 
@@ -964,6 +1233,7 @@ async function main() {
     for (const p of [...strategies[key].picks, ...strategies[key].candidates]) klineCodes.add(p.code);
   }
   for (const p of pattern.list) klineCodes.add(p.code);
+  for (const p of chips.list) klineCodes.add(p.code);
   for (const b of scoreboard) for (const p of (b.picks || [])) klineCodes.add(p.code);
   const klines = {};
   const klineList = [...klineCodes];
@@ -985,6 +1255,18 @@ async function main() {
     await sleep(300);
   }
   console.log(`K線完成：${Object.keys(klines).length} 檔，還原成功 ${Object.values(klines).filter((k) => k.adj).length} 檔`);
+
+  // 圖卡基本面＋入選日標記（▲）：入選日來自任一策略凍結批次訊號日
+  const cardCodes = [...new Set(Object.values(strategies).flatMap((s) => [...s.picks, ...s.candidates].map((p) => p.code)))];
+  const fundamentals = await fetchFundamentals(cardCodes, dataDate);
+  const pickDatesByCode = {};
+  for (const b of state.batches) for (const p of b.picks || []) {
+    (pickDatesByCode[p.code] = pickDatesByCode[p.code] || []).push(b.signalDate);
+  }
+  for (const s of Object.values(strategies)) for (const p of [...s.picks, ...s.candidates]) {
+    p.fund = fundamentals.map[p.code] || null;
+    p.pickDates = [...new Set(pickDatesByCode[p.code] || [])].sort().slice(-20);
+  }
 
   // 搜尋用股票清單（最新收盤）
   const stockList = [];
@@ -1012,7 +1294,9 @@ async function main() {
       failedDays: Object.entries(failed).map(([date, reason]) => ({ date, reason })),
     },
     strategies,
+    fundamentals: { revMonth: fundamentals.revMonth },
     pattern,
+    chips,
     sectors: sectorStrength(ctx, lastIdx),
     scoreboard,
     backtest,

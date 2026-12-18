@@ -7,7 +7,7 @@
 <style>
   :root { --bg:#ffffff; --card:#ffffff; --line:#dbe2ef; --text:#17233b; --muted:#5b6b85; --accent:#1f6fe0; --up:#ff5a5a; --down:#2ecc71; }
   * { box-sizing:border-box; }
-  body { margin:0; background:#f6f8fc; font-family:-apple-system,"PingFang TC","Microsoft JhengHei",sans-serif; background:var(--bg); color:var(--text); }
+  body { margin:0; font-family:-apple-system,"PingFang TC","Microsoft JhengHei",sans-serif; background:#FDF5C4; color:var(--text); }
   header { padding:16px; border-bottom:1px solid var(--line); background:#ffffff; }
   h1 { margin:0 0 6px; font-size:22px; }
   .sub { color:var(--muted); font-size:13px; line-height:1.6; }
@@ -52,6 +52,25 @@
   canvas.spark { width:120px; height:40px; border:none; border-radius:4px; background:transparent; vertical-align:middle; }
   .indlink { color:var(--accent); cursor:pointer; text-decoration:underline; }
 
+
+  /* 今日名單圖卡（VCP 圖卡式） */
+  .cardgrid { display:grid; grid-template-columns:repeat(2,1fr); gap:14px; }
+  @media (max-width:760px) { .cardgrid { grid-template-columns:1fr; } }
+  .vcard { padding:12px 14px; }
+  .vhead { display:flex; justify-content:space-between; align-items:baseline; gap:8px; flex-wrap:wrap; }
+  .vtitle { font-size:17px; font-weight:700; }
+  .vtitle .ind { color:var(--muted); font-weight:400; font-size:14px; }
+  .vclose { font-weight:700; font-size:15px; white-space:nowrap; }
+  .hot { display:inline-block; background:#e8710a; color:#fff; font-size:12px; font-weight:700; border-radius:4px; padding:1px 7px; margin:4px 0 2px; }
+  canvas.cardchart { width:100%; height:220px; border:none; border-radius:6px; background:#fff; }
+  .infoboxes { display:grid; grid-template-columns:1fr 1fr 1.2fr; gap:6px; margin-top:6px; }
+  .infobox { border-radius:6px; padding:7px 9px; font-size:13px; line-height:1.65; }
+  .infobox .k { font-size:11px; opacity:.75; }
+  .infobox.pos { background:#fde3e3; color:#8f1d1d; }
+  .infobox.neg { background:#dcf5e6; color:#0c6b34; }
+  .infobox.neu { background:#eef2f8; color:#40506b; }
+  .vmeta { color:var(--muted); font-size:12.5px; line-height:1.7; margin-top:8px; }
+
   /* 動畫 */
   @keyframes fadeUp { from { opacity:0; transform:translateY(10px); } to { opacity:1; transform:none; } }
   @keyframes fadeIn { from { opacity:0; } to { opacity:1; } }
@@ -61,7 +80,7 @@
   #app.page-in { animation:fadeIn .25s ease both; }
   .card, .stat { animation:fadeUp .45s ease both; transition:transform .18s ease, border-color .18s ease, box-shadow .18s ease; }
   .card:hover, .stat:hover { transform:translateY(-3px); border-color:var(--accent); box-shadow:0 8px 24px rgba(23,35,59,.14); }
-  .grid .card:nth-child(2), .statgrid .stat:nth-child(2) { animation-delay:.04s; }
+  .cardgrid .card:nth-child(2), .grid .card:nth-child(2), .statgrid .stat:nth-child(2) { animation-delay:.04s; }
   .grid .card:nth-child(3), .statgrid .stat:nth-child(3) { animation-delay:.08s; }
   .grid .card:nth-child(4), .statgrid .stat:nth-child(4) { animation-delay:.12s; }
   .grid .card:nth-child(5) { animation-delay:.16s; }
@@ -80,7 +99,8 @@
   nav button:hover, .chip:hover, button.small:hover { border-color:var(--accent); transform:translateY(-1px); }
   nav button:active, .chip:active, button.small:active { transform:scale(.96); }
   .score, .badge { animation:popIn .4s ease both; }
-  canvas:not(.spark) { animation:chartIn .35s ease both; }
+  canvas:not(.spark):not(.cardchart) { animation:chartIn .35s ease both; }
+  canvas.cardchart { animation:fadeIn .5s ease both; }
   canvas.spark { animation:fadeIn .5s ease both; }
   .bar .fill { animation:barGrow .6s ease both; }
   details[open] > *:not(summary) { animation:fadeUp .3s ease both; }
@@ -88,6 +108,19 @@
   @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after { animation:none !important; transition:none !important; }
   }
+
+  /* 標籤易讀 */
+  nav button, .chip { font-size:16px; font-weight:700; padding:9px 18px; letter-spacing:.5px; }
+  button.small { font-size:14px; font-weight:700; padding:6px 14px; }
+  .badge { font-size:13px; font-weight:700; padding:2px 9px; }
+  .score { font-size:16px; padding:3px 12px; }
+  th { font-size:15px; font-weight:700; color:var(--text); }
+  td { font-size:15px; }
+  .card .code { font-size:14px; font-weight:600; }
+  .card .meta { font-size:14px; color:#3d4c66; }
+  .muted { font-size:14px; color:#46566f; }
+  h1 { font-size:24px; } h2 { font-size:20px; }
+  .toolbar input { font-size:15px; }
   footer { padding:20px 16px 40px; color:var(--muted); font-size:13px; line-height:1.8; max-width:1100px; margin:0 auto; }
 </style>
 </head>
@@ -99,6 +132,7 @@
 <nav id="tabs">
   <button data-tab="today" class="active">今日名單</button>
   <button data-tab="pattern">型態選股</button>
+  <button data-tab="chips">籌碼篩選</button>
   <button data-tab="fulllist">完整名單</button>
   <button data-tab="sectors">族群強弱</button>
   <button data-tab="scoreboard">成績單</button>
@@ -110,7 +144,7 @@
 <script>
 'use strict';
 let DATA = null;
-let state = { tab: 'today', strategy: 'vcp', priceMin: null, priceMax: null, sortFull: 'score', industryFilter: null };
+let state = { tab: 'today', strategy: 'vcp', priceMin: null, priceMax: null, sortFull: 'score', sortChips: 'tdcc', industryFilter: null };
 const PRICE_RANGES = [
   { label: '全部價格', min: null, max: null },
   { label: '50元以下', min: null, max: 50 },
@@ -199,18 +233,42 @@ function reasonHtml(p) {
     <div>回檔 ${f.pullbackPct ?? '—'}%｜距整理區高 ${f.breakoutPct ?? '—'}%｜前波漲幅 ${f.peakGainPct ?? '—'}%｜近5日 ${f.ret5Pct ?? '—'}%｜法人5日比 ${f.inst5Ratio ?? '—'}%｜族群近5日中位 ${f.industryRet5Pct ?? '—'}%</div></details>`;
 }
 
+function fmtLots(v) {
+  if (v === null || v === undefined) return '—';
+  const sign = v > 0 ? '+' : v < 0 ? '-' : '';
+  const a = Math.abs(v);
+  const num = a >= 1000000 ? (a / 1000000).toFixed(1).replace(/\.0$/, '') + 'M'
+    : a >= 1000 ? (a / 1000).toFixed(1).replace(/\.0$/, '') + 'K'
+    : String(Math.round(a));
+  return sign + num;
+}
+function fmtVol(v) { return fmtLots(v).replace(/^\+/, ''); }
+function boxCls(v) { return v === null || v === undefined || v === 0 ? 'neu' : v > 0 ? 'pos' : 'neg'; }
+
 function stockCard(p, rank) {
-  return `<div class="card">
-    <span class="score">${p.score}</span>
-    <div class="code">#${rank} ${esc(p.code)} ${p.market === 'tpex' ? '上櫃' : '上市'}</div>
-    <div class="name">${esc(p.name)}${changeTags(p, rank)}</div>
-    <div class="meta">${esc(p.industry)}<br>收盤 ${p.close} 元<br>觸發價 ${(p.features && p.features.triggerPrice) ?? '—'}（${p.features && p.features.triggerDistPct !== null && p.features.triggerDistPct !== undefined ? (p.features.triggerDistPct > 0 ? '+' : '') + p.features.triggerDistPct + '%' : '—'}）｜停損距 ${(p.features && p.features.stopDistPct) ?? '—'}%${stopTag(p.features && p.features.stopDistPct)}<br>法人連買（近10日）${instBuyText(p.features)}</div>
+  const f = p.features || {};
+  const fund = p.fund || {};
+  const hot = f.ret60Pct !== null && f.ret60Pct !== undefined && f.ret60Pct > 100;
+  return `<div class="card vcard">
+    <div class="vhead">
+      <div class="vtitle">${rank}. ${esc(p.code)} ${esc(p.name)} <span class="ind">・ ${esc(p.industry)}</span>${changeTags(p, rank)}</div>
+      <div class="vclose ${cls(f.changePct)}">收 ${p.close} ${pct(f.changePct)}</div>
+    </div>
+    ${hot ? `<span class="hot">過熱　60日 +${Math.round(f.ret60Pct)}%</span>` : ''}
+    <canvas class="cardchart" data-code="${esc(p.code)}" data-pickdates="${esc((p.pickDates || []).join(','))}"></canvas>
+    <div class="infoboxes">
+      <div class="infobox ${boxCls(f.changePct)}"><div class="k">盤面</div>收 ${p.close} ${pct(f.changePct)}<br>成交量 ${fmtVol(f.volumeLots)}</div>
+      <div class="infobox ${boxCls(f.inst5NetLots)}"><div class="k">籌碼</div>5日 ${fmtLots(f.inst5NetLots)} / ${f.inst5BuyDays ?? '—'}天<br>20日 ${fmtLots(f.inst20NetLots)} / ${f.inst20BuyDays ?? '—'}天</div>
+      <div class="infobox ${boxCls(fund.revYoY)}"><div class="k">基本面</div>營收Y/M ${pct(fund.revYoY)} / ${pct(fund.revMoM)}<br>EPS公告變動 ${pct(fund.epsYoY)}${fund.epsQuarter ? `（${esc(fund.epsQuarter)}）` : ''}</div>
+    </div>
+    <div class="vmeta">分數 ${p.score}｜觸發價 ${f.triggerPrice ?? '—'}（${f.triggerDistPct !== null && f.triggerDistPct !== undefined ? (f.triggerDistPct > 0 ? '+' : '') + f.triggerDistPct + '%' : '—'}）｜停損距 ${f.stopDistPct ?? '—'}%${stopTag(f.stopDistPct)}｜法人連買（近10日）${instBuyText(f)}</div>
     ${reasonHtml(p)}
-    <div style="margin-top:10px;display:flex;gap:8px">
-      <button class="small" onclick="toggleChart('${p.code}','${esc(p.name)}')">K線</button>
+    <div style="margin-top:8px;display:flex;gap:8px">
+      <button class="small" onclick="toggleChart('${p.code}','${esc(p.name)}')">K線大圖</button>
     </div>${state.chartCode === p.code ? chartToolbar(p.code, p.name) : ''}</div>`;
 }
 
+function stratLabel(l) { return l === '族群連動' ? '相似股族群' : l; }
 function renderToday() {
   const s = DATA.strategies[state.strategy];
   const picks = s.picks.map((p, i) => ({ p, rank: i + 1 })).filter(({ p }) => inPrice(p.close));
@@ -218,14 +276,13 @@ function renderToday() {
   return `
     <div class="toolbar">
       ${Object.entries(DATA.strategies).map(([key, v]) =>
-        `<button class="chip ${state.strategy === key ? 'active' : ''}" onclick="setStrategy('${key}')">${v.label}（持有${v.hold}日・停利+${v.tpPct}%）</button>`).join('')}
+        `<button class="chip ${state.strategy === key ? 'active' : ''}" onclick="setStrategy('${key}')">${stratLabel(v.label)}（持有${v.hold}日・停利+${v.tpPct}%）</button>`).join('')}
     </div>
-    <p class="muted">訊號日期 ${s.signalDate}，基本合格 ${s.universeCount} 檔${s.hardCount ? `，通過策略硬條件 ${s.hardCount} 檔` : ''}評分${s.relaxed ? `，條件放寬第 ${s.relaxed} 層` : '，未放寬條件'}。依規則隔日收盤進場。</p>
     ${priceToolbar(`入選 ${picks.length}/${s.picks.length} 檔・候補 ${cands.length}/${s.candidates.length} 檔`)}
     <h2>入選 ${s.picks.length} 檔</h2>
-    <div class="grid">${picks.map(({ p, rank }) => stockCard(p, rank)).join('') || '<p class="muted">此價格區間無入選股</p>'}</div>
+    <div class="cardgrid">${picks.map(({ p, rank }) => stockCard(p, rank)).join('') || '<p class="muted">此價格區間無入選股</p>'}</div>
     <h2>候補名單</h2>
-    <div class="grid">${cands.map(({ p, rank }) => stockCard(p, rank)).join('') || '<p class="muted">此價格區間無候補股</p>'}</div>`;
+    <div class="cardgrid">${cands.map(({ p, rank }) => stockCard(p, rank)).join('') || '<p class="muted">此價格區間無候補股</p>'}</div>`;
 }
 
 function batchHtml(b, showPicks) {
@@ -237,7 +294,7 @@ function batchHtml(b, showPicks) {
     <td class="${cls(p.returnPct)}">${pct(p.returnPct)}</td>
     <td><button class="small" onclick="toggleChart('${p.code}','${esc(p.name)}')">K線</button></td></tr>${chartRowHtml(p.code, p.name, 8)}`).join('');
   return `<div class="card" style="margin-bottom:12px">
-    <div><strong>${esc(b.label)} ${esc(b.signalDate)}</strong>
+    <div><strong>${esc(stratLabel(b.label))} ${esc(b.signalDate)}</strong>
     <span class="${cls(b.batchReturn)}" style="float:right;font-weight:700">${pct(b.batchReturn)}</span></div>
     <div class="meta">同期加權 ${pct(b.taiexPct)}｜0050 ${pct(b.etf0050Pct)}｜超額 vs 加權 ${b.excessVsTaiex ?? '—'}pp｜vs 0050 ${b.excessVs0050 ?? '—'}pp｜計入 ${b.includedCount ?? '—'} 檔・勝 ${b.winCount ?? '—'} 檔${b.completed ? '・已完成' : '・進行中'}</div>
     ${showPicks ? `<div class="tablewrap"><table><tr><th>股票</th><th>產業</th><th>訊號收盤</th><th>進場</th><th>出場/最新</th><th>狀態</th><th>報酬</th><th></th></tr>${rows}</table></div>` : ''}
@@ -267,10 +324,9 @@ function renderFullList() {
   return `
     <div class="toolbar">
       ${Object.entries(DATA.strategies).map(([key, v]) =>
-        `<button class="chip ${state.strategy === key ? 'active' : ''}" onclick="setStrategy('${key}')">${v.label}</button>`).join('')}
+        `<button class="chip ${state.strategy === key ? 'active' : ''}" onclick="setStrategy('${key}')">${stratLabel(v.label)}</button>`).join('')}
     </div>
     ${state.industryFilter ? `<p class="muted">產業篩選：${esc(state.industryFilter)}（${indBase.length}/${base.length} 檔）<button class="small" onclick="setIndustryFilter(null)">清除</button></p>` : ''}
-    <p class="muted">訊號日期 ${s.signalDate}，${s.label}通過硬條件完整名單共 ${base.length} 檔（基本合格 ${s.universeCount} 檔${s.hardCount ? `，通過硬條件 ${s.hardCount} 檔` : ''}），前 ${s.picks.length} 名入選、接續 ${s.candidates.length} 名候補。${s.fullList ? '' : '目前資料為舊格式，只顯示入選＋候補，下次更新後顯示完整名單。'}</p>
     <div class="toolbar">${sortBtn('score', '依分數')}${sortBtn('priceAsc', '價格低→高')}${sortBtn('priceDesc', '價格高→低')}${sortBtn('changeDesc', '漲幅高→低')}</div>
     ${priceToolbar(`顯示 ${rows.length}/${indBase.length} 檔${state.industryFilter ? `（產業篩選後，全部 ${base.length} 檔）` : ''}`)}
     <div class="tablewrap"><table><tr><th>排名</th><th>代號</th><th>名稱</th><th>產業</th><th>收盤</th><th>漲跌</th><th>近5日</th><th>回檔</th><th>停損距</th><th>法人連買（近10日）</th><th>分數</th><th>狀態</th><th></th></tr>${body}</table></div>`;
@@ -294,17 +350,47 @@ function renderPattern() {
     <td><button class="small" onclick="toggleChart('${p.code}','${esc(p.name)}')">K線</button></td></tr>
     ${chartRowHtml(p.code, p.name, 18)}`; }).join('');
   return `
-    <p class="muted">訊號日期 ${pat.signalDate}，型態：前波先拉升（60日低到高 ≥35%）→ 回檔整理成三角收斂（近30日上緣壓低、下緣墊高、三角寬度收縮至原來 75% 以下）→ 仍在60日線上、整理量縮。收斂比越小三角形越尖，距上緣越接近 0 越接近突破。基本合格 ${pat.universeCount} 檔中符合 ${pat.list.length} 檔，依型態分數排序。</p>
     <div class="toolbar">${sortBtn('score', '依分數')}${sortBtn('priceAsc', '價格低→高')}${sortBtn('priceDesc', '價格高→低')}</div>
     ${priceToolbar(`顯示 ${rows.length}/${pat.list.length} 檔`)}
     <div class="tablewrap"><table><tr><th>排名</th><th>代號</th><th>名稱</th><th>走勢</th><th>產業</th><th>收盤</th><th>漲跌</th><th>前波漲幅</th><th>回檔</th><th>收斂比</th><th>上緣變化</th><th>下緣變化</th><th>距上緣</th><th>觸發價</th><th>停損距</th><th>法人連買（近10日）</th><th>分數</th><th></th></tr>${body}</table></div>`;
+}
+
+
+function setSortChips(v) { state.sortChips = v; render(); }
+function renderChips() {
+  const ch = DATA.chips;
+  if (!ch || !ch.list) return '<p class="muted">籌碼篩選資料尚未產生，下次更新（Actions 執行）後顯示。</p>';
+  let rows = ch.list.map((p, i) => ({ ...p, rank: i + 1 })).filter((p) => inPrice(p.close));
+  if (state.sortChips === 'priceAsc') rows = [...rows].sort((a, b) => a.close - b.close);
+  else if (state.sortChips === 'priceDesc') rows = [...rows].sort((a, b) => b.close - a.close);
+  else if (state.sortChips === 'netDesc') rows = [...rows].sort((a, b) => b.netAmt5Wan - a.netAmt5Wan);
+  const sortBtn = (v, label) => `<button class="chip ${state.sortChips === v ? 'active' : ''}" onclick="setSortChips('${v}')">${label}</button>`;
+  const c = ch.counts || {};
+  const tdccNote = ch.tdccPending
+    ? `集保大戶資料累積中（目前 ${ch.tdccWeeks} 週，最新 ${ch.tdccDate || '無'}）：占率/人數變化尚無法計算，該兩條件暫不擋名單，下方名單為其餘 4 條件全符合者，累積滿 2 週起開始比對、滿 5 週為完整近 4 週變化。`
+    : `集保大戶：最新 ${ch.tdccDate} vs ${ch.tdccBaseDate}（累積 ${ch.tdccWeeks} 週${ch.tdccWeeks < 5 ? '，未滿 4 週區間，先以最早一週比對' : ''}）。`;
+  const body = rows.map((p) => `<tr>
+    <td>${p.rank}</td><td>${esc(p.code)}</td><td>${esc(p.name)}${changeTags(p, p.rank)}</td><td>${esc(p.industry)}</td>
+    <td>${p.close}</td><td class="${cls(p.changePct)}">${pct(p.changePct)}</td>
+    <td>${p.streak} 日</td><td>${p.netAmt5Wan ?? '—'} 萬</td>
+    <td>${p.parties} 方（外${p.partyDetail[0]}／投${p.partyDetail[1]}／自${p.partyDetail[2]} 張）</td>
+    <td class="${cls(p.ratioChangePp)}">${p.ratioChangePp === null || p.ratioChangePp === undefined ? '—' : (p.ratioChangePp > 0 ? '+' : '') + p.ratioChangePp + 'pp'}</td>
+    <td>${p.buyAvg ?? '—'}</td><td class="${cls(p.distBuyAvgPct)}">${pct(p.distBuyAvgPct)}</td>
+    <td>${p.tdccPct ?? '—'}%</td>
+    <td class="${cls(p.tdccPctChange)}">${p.tdccPctChange === null || p.tdccPctChange === undefined ? '累積中' : (p.tdccPctChange > 0 ? '+' : '') + p.tdccPctChange + 'pp'}</td>
+    <td class="${cls(p.tdccPeopleChange)}">${p.tdccPeopleChange === null || p.tdccPeopleChange === undefined ? '累積中' : (p.tdccPeopleChange > 0 ? '+' : '') + p.tdccPeopleChange + ' 人'}</td>
+    <td><button class="small" onclick="toggleChart('${p.code}','${esc(p.name)}')">K線</button></td></tr>${chartRowHtml(p.code, p.name, 16)}`).join('');
+  return `
+    <div class="toolbar">${sortBtn('tdcc', '依大戶占率變化')}${sortBtn('netDesc', '淨買金額高→低')}${sortBtn('priceAsc', '價格低→高')}${sortBtn('priceDesc', '價格高→低')}</div>
+    ${priceToolbar(`顯示 ${rows.length}/${ch.list.length} 檔`)}
+    <div class="tablewrap"><table><tr><th>排名</th><th>代號</th><th>名稱</th><th>產業</th><th>收盤</th><th>漲跌</th><th>法人連買</th><th>近5日淨買</th><th>多方同買</th><th>占比變化</th><th>買進均價</th><th>離均價</th><th>大戶占率</th><th>占率變化</th><th>大戶人數變化</th><th></th></tr>${body || '<tr><td colspan="16">目前無全符合股票</td></tr>'}</table></div>`;
 }
 
 function renderScoreboard() {
   const batches = DATA.scoreboard || [];
   if (!batches.length) return '<p class="muted">成績單累積中：尚無凍結批次。</p>';
   const done = batches.filter((b) => b.completed);
-  return `<p class="muted">成績單只用本站實際產生並凍結的名單累積，不事後改寫。目前 ${batches.length} 批（完成 ${done.length} 批）。${done.length === 0 ? '冷啟動中，第一批尚未完成持有期。' : ''}</p>
+  return `<p class="muted">${batches.length} 批（完成 ${done.length} 批）</p>
     ${priceToolbar('價格篩選套用於批次內個股顯示')}
     ${batches.map((b) => batchHtml(b, true)).join('')}`;
 }
@@ -317,7 +403,7 @@ function renderSectors() {
     <td class="${cls(s.medianRet20Pct)}"${heatStyle(s.medianRet20Pct)}>${pct(s.medianRet20Pct)}</td>
     <td>${s.advancersPct}%</td><td>${s.avgInst5Ratio ?? '—'}%</td>
     <td>${s.top.filter((t) => inPrice(t.close)).map((t) => `${esc(t.code)}${esc(t.name)}`).join('、')}</td></tr>`).join('');
-  return `<p class="muted">以合格標的計算的產業強弱（近 5 日中位報酬排序）。點產業名稱可跳到完整名單只看該產業。</p>
+  return `
     ${priceToolbar('價格篩選套用於強勢股顯示')}
     <div class="tablewrap"><table><tr><th>產業</th><th>檔數</th><th>近5日中位</th><th>近20日中位</th><th>上漲比例</th><th>法人5日比均</th><th>強勢股</th></tr>${rows}</table></div>`;
 }
@@ -345,7 +431,7 @@ function renderSearch(q) {
 let klineState = { code: null, name: '', period: 'd' };
 state.chartCode = null; state.chartPeriod = 'd'; state.chartName = '';
 function chartToolbar(code, name) {
-  return `<div class="toolbar">${['d','w','m'].map((v) => `<button class="chip ${state.chartPeriod === v ? 'active' : ''}" onclick="toggleChart('${code}','${esc(name)}','${v}')">${{d:'日K',w:'週K',m:'月K'}[v]}</button>`).join('')}<span class="muted">${esc(code)} ${esc(name)}</span></div><canvas id="inlineCanvas" width="1000" height="320"></canvas>`;
+  return `<div class="toolbar">${['d','w','m'].map((v) => `<button class="chip ${state.chartPeriod === v ? 'active' : ''}" onclick="toggleChart('${code}','${esc(name)}','${v}')">${{d:'日K',w:'週K',m:'月K'}[v]}</button>`).join('')}<span class="muted">${esc(code)} ${esc(name)}</span></div><div id="tvChart" style="height:540px"></div><canvas id="inlineCanvas" width="1000" height="320" style="display:none"></canvas>`;
 }
 function chartRowHtml(code, name, colspan) {
   return state.chartCode === code ? `<tr><td colspan="${colspan}">${chartToolbar(code, name)}</td></tr>` : '';
@@ -357,15 +443,56 @@ function toggleChart(code, name, period) {
   render();
   if (state.chartCode) drawInlineChart();
 }
+function tvSymbol(code) {
+  const st = (DATA.stockList || []).find((x) => x.code === code);
+  const mkt = st && st.market === 'tpex' ? 'TPEX' : 'TWSE';
+  return mkt + ':' + code;
+}
 function drawInlineChart() {
-  const cv = document.getElementById('inlineCanvas');
-  if (!cv) return;
-  const raw = DATA.klines[state.chartCode];
-  const data = Array.isArray(raw) ? { adj: false, d: raw, w: [], m: [] } : raw;
-  const bars = data && data[state.chartPeriod];
-  const ctx = cv.getContext('2d');
-  if (!bars || !bars.length) { ctx.fillStyle = '#93a1bd'; ctx.font = '16px sans-serif'; ctx.fillText('無 K 線資料（僅入選、候補、型態與成績單個股提供）', 20, 40); return; }
-  drawChart(cv, bars);
+  const box = document.getElementById('tvChart');
+  if (!box) return;
+  const fallback = () => {
+    box.style.display = 'none';
+    const cv = document.getElementById('inlineCanvas');
+    if (!cv) return;
+    cv.style.display = '';
+    const raw = DATA.klines[state.chartCode];
+    const data = Array.isArray(raw) ? { adj: false, d: raw, w: [], m: [] } : raw;
+    const bars = data && data[state.chartPeriod];
+    const ctx = cv.getContext('2d');
+    if (!bars || !bars.length) { ctx.fillStyle = '#5b6b85'; ctx.font = '16px sans-serif'; ctx.fillText('無 K 線資料', 20, 40); return; }
+    drawChart(cv, bars);
+  };
+  const create = () => {
+    try {
+      new TradingView.widget({
+        container_id: 'tvChart',
+        symbol: tvSymbol(state.chartCode),
+        interval: { d: 'D', w: 'W', m: 'M' }[state.chartPeriod],
+        timezone: 'Asia/Taipei',
+        theme: 'light',
+        style: '1',
+        locale: 'zh_TW',
+        autosize: true,
+        hide_side_toolbar: false,
+        allow_symbol_change: true,
+        studies: [
+          { id: 'MASimple@tv-basicstudies', inputs: { length: 5 } },
+          { id: 'MASimple@tv-basicstudies', inputs: { length: 10 } },
+          { id: 'MASimple@tv-basicstudies', inputs: { length: 20 } },
+          { id: 'BB@tv-basicstudies', inputs: { length: 20, stdDev: 2 } },
+          'Stochastic@tv-basicstudies',
+        ],
+      });
+    } catch (e) { fallback(); }
+  };
+  if (window.TradingView) { create(); return; }
+  const sc = document.createElement('script');
+  sc.src = 'https://s3.tradingview.com/tv.js';
+  sc.onload = create;
+  sc.onerror = fallback;
+  document.head.appendChild(sc);
+  setTimeout(() => { if (!window.TradingView) fallback(); }, 8000);
 }
 function showKline(code, name, period) {
   if (code) { klineState.code = code; klineState.name = name; }
@@ -501,13 +628,107 @@ function drawSparks() {
   });
 }
 
+function maSeries(closes, n) {
+  return closes.map((_, i) => {
+    if (i < n - 1) return null;
+    let sum = 0; for (let k = i - n + 1; k <= i; k++) sum += closes[k];
+    return sum / n;
+  });
+}
+function bollinger(closes, n, mult) {
+  const mid = maSeries(closes, n);
+  const up = [], dn = [];
+  closes.forEach((_, i) => {
+    if (mid[i] === null) { up.push(null); dn.push(null); return; }
+    let v = 0; for (let k = i - n + 1; k <= i; k++) v += (closes[k] - mid[i]) ** 2;
+    const sd = Math.sqrt(v / n);
+    up.push(mid[i] + mult * sd); dn.push(mid[i] - mult * sd);
+  });
+  return { mid, up, dn };
+}
+function drawTodayCharts() {
+  document.querySelectorAll('canvas.cardchart').forEach((cv) => {
+    const dpr = window.devicePixelRatio || 1;
+    const cssW = cv.clientWidth || 520, cssH = 220;
+    cv.width = Math.round(cssW * dpr); cv.height = Math.round(cssH * dpr);
+    const ctx = cv.getContext('2d');
+    ctx.scale(dpr, dpr);
+    const raw = DATA.klines && DATA.klines[cv.dataset.code];
+    const data = Array.isArray(raw) ? { d: raw } : raw;
+    const all = data && data.d;
+    if (!all || !all.length) {
+      ctx.fillStyle = '#93a1bd'; ctx.font = '13px sans-serif';
+      ctx.fillText('無 K 線資料（下次 Actions 更新後產生）', 12, 30);
+      return;
+    }
+    // MA60/布林需要圖前資料：用近120根計算、只畫最後60根
+    const calc = all.slice(-120);
+    const closes = calc.map((b) => b[4]);
+    const ma5 = maSeries(closes, 5), ma20 = maSeries(closes, 20), ma60 = maSeries(closes, 60);
+    const bb = bollinger(closes, 20, 2);
+    const off = Math.max(0, calc.length - 60);
+    const bars = calc.slice(off);
+    const W = cssW, H = cssH, padL = 38, padR = 6, padT = 8;
+    const volH = 34, priceH = H - padT - volH - 14;
+    let hi = -Infinity, lo = Infinity;
+    bars.forEach((b, j) => {
+      hi = Math.max(hi, b[2], bb.up[off + j] ?? -Infinity);
+      lo = Math.min(lo, b[3], bb.dn[off + j] ?? Infinity);
+    });
+    const y = (v) => padT + (hi - v) / (hi - lo || 1) * priceH;
+    const step = (W - padL - padR) / bars.length;
+    const xAt = (j) => padL + j * step + step / 2;
+    ctx.font = '10px sans-serif'; ctx.fillStyle = '#8a97ad';
+    ctx.fillText(hi.toFixed(hi < 100 ? 1 : 0), 2, y(hi) + 3);
+    ctx.fillText(lo.toFixed(lo < 100 ? 1 : 0), 2, y(lo) + 3);
+    // 布林帶
+    ctx.beginPath();
+    let started = false;
+    bars.forEach((b, j) => { const v = bb.up[off + j]; if (v === null) return; const px = xAt(j); if (!started) { ctx.moveTo(px, y(v)); started = true; } else ctx.lineTo(px, y(v)); });
+    for (let j = bars.length - 1; j >= 0; j--) { const v = bb.dn[off + j]; if (v !== null) ctx.lineTo(xAt(j), y(v)); }
+    ctx.closePath(); ctx.fillStyle = 'rgba(120,140,180,0.10)'; ctx.fill();
+    const line = (series, color, dash) => {
+      ctx.strokeStyle = color; ctx.lineWidth = 1.2; ctx.setLineDash(dash || []); ctx.beginPath();
+      let st = false;
+      bars.forEach((b, j) => { const v = series[off + j]; if (v === null || v === undefined) return; const px = xAt(j), py = y(v); if (!st) { ctx.moveTo(px, py); st = true; } else ctx.lineTo(px, py); });
+      ctx.stroke(); ctx.setLineDash([]);
+    };
+    line(bb.up, 'rgba(120,140,180,0.55)', [4, 3]);
+    line(bb.dn, 'rgba(120,140,180,0.55)', [4, 3]);
+    // 蠟燭
+    bars.forEach((b, j) => {
+      const up = b[4] >= b[1];
+      ctx.strokeStyle = up ? '#e53935' : '#1da362'; ctx.fillStyle = ctx.strokeStyle; ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(xAt(j), y(b[2])); ctx.lineTo(xAt(j), y(b[3])); ctx.stroke();
+      const top = y(Math.max(b[1], b[4])), bottom = y(Math.min(b[1], b[4]));
+      ctx.fillRect(xAt(j) - Math.max(1, step * 0.32), top, Math.max(1.5, step * 0.64), Math.max(1, bottom - top));
+    });
+    line(ma5, '#f59e0b'); line(ma20, '#1f6fe0'); line(ma60, '#8b5cf6');
+    // 成交量
+    const volTop = padT + priceH + 6;
+    const maxVol = Math.max(...bars.map((b) => b[5] || 0), 1);
+    bars.forEach((b, j) => {
+      const h = (b[5] || 0) / maxVol * volH;
+      ctx.fillStyle = b[4] >= b[1] ? 'rgba(229,57,53,0.65)' : 'rgba(29,163,98,0.65)';
+      ctx.fillRect(xAt(j) - Math.max(1, step * 0.32), volTop + volH - h, Math.max(1.5, step * 0.64), h);
+    });
+    // ▲入選日
+    const picks = new Set((cv.dataset.pickdates || '').split(',').filter(Boolean));
+    ctx.fillStyle = '#17233b'; ctx.font = '9px sans-serif'; ctx.textAlign = 'center';
+    bars.forEach((b, j) => { if (picks.has(b[0])) ctx.fillText('▲', xAt(j), H - 2); });
+    ctx.textAlign = 'left';
+  });
+}
+
+
 function render() {
   if (!DATA) return;
-  const views = { today: renderToday, pattern: renderPattern, fulllist: renderFullList, sectors: renderSectors, scoreboard: renderScoreboard };
+  const views = { today: renderToday, pattern: renderPattern, chips: renderChips, fulllist: renderFullList, sectors: renderSectors, scoreboard: renderScoreboard };
   const app = $('#app');
   app.classList.remove('page-in'); void app.offsetWidth; app.classList.add('page-in');
   app.innerHTML = views[state.tab]();
   drawSparks();
+  drawTodayCharts();
 }
 
 document.querySelectorAll('#tabs button').forEach((btn) => {
