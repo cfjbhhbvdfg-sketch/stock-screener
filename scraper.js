@@ -1147,10 +1147,22 @@ async function main() {
       r.change = computeChange(prevSource ? prevSource[key] : null, r.code, i + 1, PICKS_PER_STRATEGY,
         streakFor(state, key, r.code, dataDate, todayPickCodes));
     });
+    // 同日重跑時今日名單以已凍結批次為準，避免法人資料修訂讓名單與成績單不一致
+    const frozenToday = state.batches.find((b) => b.strategy === key && b.signalDate === dataDate);
+    let displayPicks = ranked.slice(0, PICKS_PER_STRATEGY);
+    let displayCands = ranked.slice(PICKS_PER_STRATEGY, PICKS_PER_STRATEGY + CANDIDATES_PER_STRATEGY);
+    if (frozenToday) {
+      const byCode = new Map(ranked.map((r) => [r.code, r]));
+      displayPicks = frozenToday.picks.map((fp) => byCode.get(fp.code) || { code: fp.code, name: fp.name, market: fp.market, industry: fp.industry, close: fp.signalClose, score: fp.score, parts: fp.parts, features: fp.features, change: null });
+      const frozenCodes = new Set(displayPicks.map((p) => p.code));
+      displayCands = ranked.filter((r) => !frozenCodes.has(r.code)).slice(0, CANDIDATES_PER_STRATEGY);
+      const same = displayPicks.every((p, i) => ranked[i] && p.code === ranked[i].code);
+      if (!same) console.log(`  注意：${STRATEGIES[key].label} 同日重跑排名已變，今日名單維持凍結批次`);
+    }
     strategies[key] = {
       label: STRATEGIES[key].label, hold: STRATEGIES[key].hold, tpPct: STRATEGIES[key].tpPct,
       signalDate: dataDate, universeCount, hardCount, relaxed,
-      picks: ranked.slice(0, PICKS_PER_STRATEGY), candidates: ranked.slice(PICKS_PER_STRATEGY, PICKS_PER_STRATEGY + CANDIDATES_PER_STRATEGY),
+      picks: displayPicks, candidates: displayCands,
       fullList: ranked.map((r) => ({ code: r.code, name: r.name, market: r.market, industry: r.industry, close: r.close, score: r.score, changePct: r.features.changePct, pullbackPct: r.features.pullbackPct, ret5Pct: r.features.ret5Pct, triggerPrice: r.features.triggerPrice, triggerDistPct: r.features.triggerDistPct, stopDistPct: r.features.stopDistPct, instBuyDays10: r.features.instBuyDays10, instDays10: r.features.instDays10, instBuyRatio10: r.features.instBuyRatio10, change: r.change || null })),
     };
     if (key === 'vcp') vcpPickCodes = new Set(strategies[key].picks.map((p) => p.code));
@@ -1240,12 +1252,20 @@ async function main() {
   for (const key of Object.keys(STRATEGIES)) {
     for (const p of (strategies[key].fullList || [])) if (!klineCodes.has(p.code)) liteCodes.add(p.code);
   }
+
+// Yahoo 還原K常落後一個交易日：缺最新日時補上證交所/櫃買當日未還原K（最新日還原因子≈1）
+function appendLatestBar(bars, code) {
+  if (!bars.length || bars[bars.length - 1][0] >= dataDate) return bars;
+  const sb = (series[code] || [])[lastIdx];
+  if (!sb) return bars;
+  return [...bars, [dataDate, sb[0], sb[1], sb[2], sb[3], sb[4]]];
+}
   const klines = {};
   const klineList = [...klineCodes];
   for (let s0 = 0; s0 < klineList.length; s0 += 5) {
     await Promise.all(klineList.slice(s0, s0 + 5).map(async (code) => {
       try {
-        const bars = await fetchAdjustedBars(code, (history.names[code] || {}).market);
+        const bars = appendLatestBar(await fetchAdjustedBars(code, (history.names[code] || {}).market), code);
         klines[code] = { adj: true, d: bars.slice(-250), w: aggregateBars(bars, 'w'), m: aggregateBars(bars, 'm') };
       } catch (e) {
         const bars = series[code] || [];
@@ -1263,7 +1283,7 @@ async function main() {
   for (let s0 = 0; s0 < liteList.length; s0 += 10) {
     await Promise.all(liteList.slice(s0, s0 + 10).map(async (code) => {
       try {
-        const bars = await fetchAdjustedBars(code, (history.names[code] || {}).market);
+        const bars = appendLatestBar(await fetchAdjustedBars(code, (history.names[code] || {}).market), code);
         klines[code] = { adj: true, d: bars.slice(-90), w: [], m: [] };
       } catch (e) {
         const bars = series[code] || [];

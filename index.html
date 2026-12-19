@@ -687,7 +687,11 @@ function attachPinch() {
       if (e.touches.length !== 2 || !startDist) return;
       e.preventDefault();
       const ratio = dist(e.touches) / startDist;
-      const n = Math.round(Math.min(250, Math.max(20, startBars / ratio)));
+      const rawK = DATA.klines && DATA.klines[cv.dataset.code];
+      const kdata = Array.isArray(rawK) ? { d: rawK } : rawK;
+      const periodBars = kdata && ((kdata[state.cardPeriod || 'd'] && kdata[state.cardPeriod || 'd'].length) ? kdata[state.cardPeriod || 'd'] : kdata.d);
+      const maxBars = Math.min(250, (periodBars && periodBars.length) || 250);
+      const n = Math.round(Math.min(maxBars, Math.max(20, startBars / ratio)));
       if (n === Number(cv.dataset.bars || 90)) return;
       cv.dataset.bars = n;
       if (cv.classList.contains('cardchart')) drawTodayCharts();
@@ -729,7 +733,8 @@ function drawTodayCharts() {
     ctx.scale(dpr, dpr);
     const raw = DATA.klines && DATA.klines[cv.dataset.code];
     const data = Array.isArray(raw) ? { d: raw } : raw;
-    const all = data && data.d;
+    const period = state.cardPeriod || 'd';
+    const all = (data && data[period] && data[period].length) ? data[period] : (data && data.d);
     if (!all || !all.length) {
       ctx.fillStyle = '#93a1bd'; ctx.font = '13px sans-serif';
       ctx.fillText('無 K 線資料（下次 Actions 更新後產生）', 12, 30);
