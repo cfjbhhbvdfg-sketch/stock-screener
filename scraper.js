@@ -1027,7 +1027,7 @@ function pickChips(ctx, i, instParts, tdccSnapshots) {
     const c3 = ratio5 !== null && ratioPrev !== null && ratio5 > ratioPrev;
     // 4. 現價低於近5日法人買進均價（淨買超日收盤以淨買股數加權）
     const buyAvg = wAvgDen > 0 ? wAvgNum / wAvgDen : null;
-    const c4 = buyAvg !== null && f.close < buyAvg;
+    const c4 = buyAvg !== null && f.close < buyAvg * 1.02;
     // 5+6. 集保大戶占率/人數近4週上升/增加（不足4週用最早一週；僅1週待累積）
     const cur = tdccLatest ? tdccLatest.data[code] : null;
     const base = tdccBase ? tdccBase.data[code] : null;

@@ -302,7 +302,7 @@ function batchHtml(b, showPicks) {
     <td>${p.exitPrice ?? (p.latestClose ?? '—')}</td>
     <td>${esc(p.status || '')}</td>
     <td class="${cls(p.returnPct)}">${pct(p.returnPct)}</td>
-    <td><button class="small" onclick="toggleChart('${p.code}','${esc(p.name)}')">K線</button></td></tr>${chartRowHtml(p.code, p.name, 8)}`).join('');
+    <td><button class="small" onclick="toggleChart('${p.code}','${esc(p.name)}',null,'canvas')">K線</button></td></tr>${chartRowHtml(p.code, p.name, 8)}`).join('');
   return `<div class="card" style="margin-bottom:12px">
     <div><strong>${esc(stratLabel(b.label))} ${esc(b.signalDate)}</strong>
     <span class="${cls(b.batchReturn)}" style="float:right;font-weight:700">${pct(b.batchReturn)}</span></div>
@@ -363,6 +363,7 @@ function renderFullList() {
     ${state.industryFilter ? `<p class="muted">產業篩選：${esc(state.industryFilter)}（${indBase.length}/${base.length} 檔）<button class="small" onclick="setIndustryFilter(null)">清除</button></p>` : ''}
     <div class="toolbar">${sortBtn('score', '依分數')}${sortBtn('priceAsc', '價格低→高')}${sortBtn('priceDesc', '價格高→低')}${sortBtn('changeDesc', '漲幅高→低')}</div>
     <div class="toolbar mobileonly"><span class="muted">排序</span>${[['score','分數'],['changePct','漲跌'],['ret5Pct','近5日'],['pullbackPct','回檔'],['stopDistPct','停損距'],['close','價格'],['rank','排名']].map(([k,l]) => `<button class="chip ${state.fullSortKey === k ? 'active' : ''}" onclick="setFullSort('${k}')">${l}${state.fullSortKey === k ? (state.fullSortDir === 1 ? ' ▲' : ' ▼') : ''}</button>`).join('')}</div>
+    ${cardPeriodToolbar()}
     ${priceToolbar(`顯示 ${rows.length}/${indBase.length} 檔${state.industryFilter ? `（產業篩選後，全部 ${base.length} 檔）` : ''}`)}
     <div class="mobileonly">${cards}</div><div class="tablewrap desktoponly"><table><tr>${th('rank','排名')}${th('code','代號')}${th('name','名稱')}${th('industry','產業')}${th('close','收盤')}${th('changePct','漲跌')}${th('ret5Pct','近5日')}${th('pullbackPct','回檔')}${th('stopDistPct','停損距')}${th('instBuyRatio10','法人連買（近10日）')}${th('score','分數')}<th>狀態</th><th></th></tr>${body}</table></div>`;
 }
@@ -409,8 +410,9 @@ function renderChips() {
     <td>${p.tdccPct ?? '—'}%</td>
     <td class="${cls(p.tdccPctChange)}">${p.tdccPctChange === null || p.tdccPctChange === undefined ? '累積中' : (p.tdccPctChange > 0 ? '+' : '') + p.tdccPctChange + 'pp'}</td>
     <td class="${cls(p.tdccPeopleChange)}">${p.tdccPeopleChange === null || p.tdccPeopleChange === undefined ? '累積中' : (p.tdccPeopleChange > 0 ? '+' : '') + p.tdccPeopleChange + ' 人'}</td>
-    <td><button class="small" onclick="toggleChart('${p.code}','${esc(p.name)}')">K線</button></td></tr>${chartRowHtml(p.code, p.name, 16)}`).join('');
+    <td><button class="small" onclick="toggleChart('${p.code}','${esc(p.name)}',null,'canvas')">K線</button></td></tr>${chartRowHtml(p.code, p.name, 16)}`).join('');
   return `
+    ${cardPeriodToolbar()}
     <div class="toolbar">${sortBtn('tdcc', '依大戶占率變化')}${sortBtn('netDesc', '淨買金額高→低')}${sortBtn('priceAsc', '價格低→高')}${sortBtn('priceDesc', '價格高→低')}</div>
     ${priceToolbar(`顯示 ${rows.length}/${ch.list.length} 檔`)}
     <div class="tablewrap"><table><tr><th>排名</th><th>代號</th><th>名稱</th><th>產業</th><th>收盤</th><th>漲跌</th><th>法人連買</th><th>近5日淨買</th><th>多方同買</th><th>占比變化</th><th>買進均價</th><th>離均價</th><th>大戶占率</th><th>占率變化</th><th>大戶人數變化</th><th></th></tr>${body || '<tr><td colspan="16">目前無全符合股票</td></tr>'}</table></div>`;
@@ -445,7 +447,7 @@ function renderWatchlist() {
     <td>${esc(s.code)} ${esc(s.name)}</td><td>${esc(s.industry)}</td><td>${s.close}</td>
     <td class="${cls(s.changePct)}">${pct(s.changePct)}</td>
     <td><button class="small" onclick="toggleWatch('${s.code}')">移除</button>
-    <button class="small" onclick="toggleChart('${s.code}','${esc(s.name)}')">K線</button></td></tr>${chartRowHtml(s.code, s.name, 5)}`).join('');
+    <button class="small" onclick="toggleChart('${s.code}','${esc(s.name)}',null,'canvas')">K線</button></td></tr>${chartRowHtml(s.code, s.name, 5)}`).join('');
   return `<p class="muted">自選股存在這台裝置的瀏覽器（localStorage），換裝置不會同步。K 線僅提供今日名單與候補股。</p>
     <div class="toolbar"><input id="searchBox" placeholder="輸入代號或名稱搜尋" style="width:220px" oninput="renderSearch(this.value)"><span id="searchResult"></span></div>
     ${priceToolbar(`自選 ${list.length} 檔`)}
@@ -555,8 +557,12 @@ function showKline(code, name, period) {
   box.scrollIntoView({ behavior: 'smooth' });
 }
 function drawChart(cv, bars) {
+  const dpr = (window.devicePixelRatio || 1) * 2;
+  const cssW = cv.clientWidth || 700, cssH = cv.clientHeight || 300;
+  cv.width = Math.round(cssW * dpr); cv.height = Math.round(cssH * dpr);
   const ctx = cv.getContext('2d');
-  const W = cv.width, H = cv.height, pad = 40;
+  ctx.scale(dpr, dpr);
+  const W = cssW, H = cssH, pad = 40;
   const hi = Math.max(...bars.map((b) => b[2]));
   const lo = Math.min(...bars.map((b) => b[3]));
   const y = (v) => pad + (hi - v) / (hi - lo || 1) * (H - pad * 2);
@@ -615,6 +621,7 @@ function drawChart(cv, bars) {
     ctx.fillStyle = '#4dc3ff'; ctx.fillText('三角上緣', pad + 4, 16);
     ctx.fillStyle = '#ff7ad9'; ctx.fillText('三角下緣', pad + 64, 16);
   }
+  drawPickMarks(ctx, cv.dataset.code || state.chartCode, bars, (i) => pad + i * step + step / 2, y, pad, H - pad);
   ctx.lineWidth = 1;
 }
 
@@ -724,9 +731,40 @@ function bollinger(closes, n, mult) {
   });
   return { mid, up, dn };
 }
+
+function pickMarks(code) {
+  const marks = [];
+  for (const b of (DATA.scoreboard || [])) {
+    for (const p of (b.picks || [])) {
+      if (p.code === code) marks.push({ date: b.signalDate, price: p.signalClose, entryDate: p.entryDate, entryPrice: p.entryPrice });
+    }
+  }
+  return marks;
+}
+function drawPickMarks(ctx, code, bars, xAt, y, top, bottom) {
+  const marks = pickMarks(code).filter((m) => bars.some((b) => b[0] === m.date));
+  if (!marks.length) return;
+  marks.forEach((m, idx) => {
+    const j = bars.findIndex((b) => b[0] === m.date);
+    const px = xAt(j), py = y(m.price);
+    ctx.strokeStyle = 'rgba(23,35,59,0.45)'; ctx.lineWidth = 1; ctx.setLineDash([3, 3]);
+    ctx.beginPath(); ctx.moveTo(px, top); ctx.lineTo(px, bottom); ctx.stroke(); ctx.setLineDash([]);
+    ctx.fillStyle = '#17233b';
+    ctx.beginPath(); ctx.arc(px, py, 4, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#fff'; ctx.font = 'bold 8px sans-serif'; ctx.textAlign = 'center';
+    ctx.fillText(String(idx + 1), px, py + 3);
+    if (m.entryPrice) {
+      const ey = y(m.entryPrice);
+      ctx.strokeStyle = 'rgba(230,126,34,0.8)'; ctx.setLineDash([5, 3]);
+      ctx.beginPath(); ctx.moveTo(px, ey); ctx.lineTo(xAt(bars.length - 1), ey); ctx.stroke(); ctx.setLineDash([]);
+    }
+  });
+  ctx.textAlign = 'left';
+}
+
 function drawTodayCharts() {
   document.querySelectorAll('canvas.cardchart').forEach((cv) => {
-    const dpr = window.devicePixelRatio || 1;
+    const dpr = (window.devicePixelRatio || 1) * 2;
     const cssW = cv.clientWidth || 520, cssH = 220;
     cv.width = Math.round(cssW * dpr); cv.height = Math.round(cssH * dpr);
     const ctx = cv.getContext('2d');
@@ -748,7 +786,7 @@ function drawTodayCharts() {
     const wantBars = Number(cv.dataset.bars || 90);
     const off = Math.max(0, calc.length - wantBars);
     const bars = calc.slice(off);
-    const W = cssW, H = cssH, padL = 38, padR = 6, padT = 8;
+    const W = cssW, H = cssH, padL = 38, padR = 78, padT = 8;
     const volH = 34, priceH = H - padT - volH - 14;
     let hi = -Infinity, lo = Infinity;
     bars.forEach((b, j) => {
@@ -758,9 +796,14 @@ function drawTodayCharts() {
     const y = (v) => padT + (hi - v) / (hi - lo || 1) * priceH;
     const step = (W - padL - padR) / bars.length;
     const xAt = (j) => padL + j * step + step / 2;
-    ctx.font = '10px sans-serif'; ctx.fillStyle = '#8a97ad';
-    ctx.fillText(hi.toFixed(hi < 100 ? 1 : 0), 2, y(hi) + 3);
-    ctx.fillText(lo.toFixed(lo < 100 ? 1 : 0), 2, y(lo) + 3);
+    ctx.font = '10px sans-serif';
+    for (let k = 0; k <= 4; k++) {
+      const v = lo + (hi - lo) * k / 4, py = y(v);
+      ctx.strokeStyle = '#ebedf2'; ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(padL, py); ctx.lineTo(W - padR, py); ctx.stroke();
+      ctx.fillStyle = '#787b86';
+      ctx.fillText(v.toFixed(v < 100 ? 1 : 0), W - padR + 4, py + 3);
+    }
     // 布林帶
     ctx.beginPath();
     let started = false;
@@ -778,12 +821,48 @@ function drawTodayCharts() {
     // 蠟燭
     bars.forEach((b, j) => {
       const up = b[4] >= b[1];
-      ctx.strokeStyle = up ? '#e53935' : '#1da362'; ctx.fillStyle = ctx.strokeStyle; ctx.lineWidth = 1;
+      ctx.strokeStyle = up ? '#f23645' : '#089981'; ctx.fillStyle = ctx.strokeStyle; ctx.lineWidth = 1;
       ctx.beginPath(); ctx.moveTo(xAt(j), y(b[2])); ctx.lineTo(xAt(j), y(b[3])); ctx.stroke();
       const top = y(Math.max(b[1], b[4])), bottom = y(Math.min(b[1], b[4]));
       ctx.fillRect(xAt(j) - Math.max(1, step * 0.32), top, Math.max(1.5, step * 0.64), Math.max(1, bottom - top));
     });
     line(ma5, '#f59e0b'); line(ma20, '#1f6fe0'); line(ma60, '#8b5cf6');
+
+    // 壓力/支撐/買入區間/停損/追價上限/前10日高 標示（顯示用）
+    {
+      const lastClose = bars[bars.length - 1][4];
+      const ma20Now = ma20[calc.length - 1];
+      const prior = calc.slice(0, -10);
+      const resistance = prior.length ? Math.max(...prior.slice(-60).map((b) => b[2])) : null;
+      const support = Math.min(...calc.slice(-20).map((b) => b[3]));
+      const prev10High = Math.max(...calc.slice(-11, -1).map((b) => b[2]));
+      const lv = [
+        ['壓力', resistance, '#e53935'],
+        ['前10日高', prev10High, '#f59e0b'],
+        ['追價上限', ma20Now ? ma20Now * 1.05 : null, '#e67e22'],
+        ['支撐', support, '#1da362'],
+        ['停損', support * 0.97, '#0c6b34'],
+      ];
+      // 買入區間帶：月線 ±2%
+      if (ma20Now) {
+        const y1 = y(ma20Now * 1.02), y2 = y(ma20Now * 0.98);
+        ctx.fillStyle = 'rgba(31,111,224,0.13)';
+        ctx.fillRect(padL, Math.min(y1, y2), W - padL - padR, Math.abs(y2 - y1));
+        ctx.fillStyle = '#1f6fe0'; ctx.font = 'bold 10px sans-serif';
+        ctx.fillText('買入區間', W - padR + 4, (y1 + y2) / 2 - 1);
+        ctx.fillText((ma20Now * 0.98).toFixed(ma20Now < 100 ? 2 : 0) + '–' + (ma20Now * 1.02).toFixed(ma20Now < 100 ? 2 : 0), W - padR + 4, (y1 + y2) / 2 + 11);
+      }
+      ctx.font = 'bold 10px sans-serif';
+      for (const [label, v, color] of lv) {
+        if (!v || v < lo * 0.97 || v > hi * 1.03) continue;
+        const py = y(v);
+        ctx.strokeStyle = color; ctx.lineWidth = 1; ctx.setLineDash([5, 3]);
+        ctx.beginPath(); ctx.moveTo(padL, py); ctx.lineTo(W - padR, py); ctx.stroke(); ctx.setLineDash([]);
+        ctx.fillStyle = color;
+        ctx.fillText(label, W - padR + 4, py - 1);
+        ctx.fillText(v.toFixed(v < 100 ? 2 : 0), W - padR + 4, py + 11);
+      }
+    }
     // 成交量
     const volTop = padT + priceH + 6;
     const maxVol = Math.max(...bars.map((b) => b[5] || 0), 1);
@@ -792,11 +871,7 @@ function drawTodayCharts() {
       ctx.fillStyle = b[4] >= b[1] ? 'rgba(229,57,53,0.65)' : 'rgba(29,163,98,0.65)';
       ctx.fillRect(xAt(j) - Math.max(1, step * 0.32), volTop + volH - h, Math.max(1.5, step * 0.64), h);
     });
-    // ▲入選日
-    const picks = new Set((cv.dataset.pickdates || '').split(',').filter(Boolean));
-    ctx.fillStyle = '#17233b'; ctx.font = '9px sans-serif'; ctx.textAlign = 'center';
-    bars.forEach((b, j) => { if (picks.has(b[0])) ctx.fillText('▲', xAt(j), H - 2); });
-    ctx.textAlign = 'left';
+    drawPickMarks(ctx, cv.dataset.code, bars, xAt, y, padT, padT + priceH);
   });
 }
 
