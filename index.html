@@ -239,7 +239,7 @@ function reasonHtml(p) {
   if (!p.parts) return '';
   const bars = Object.entries(p.parts).map(([k, v]) =>
     `<div class="bar"><span>${esc(k)}</span><div class="track"><div class="fill" style="width:${v}%"></div></div><span>${v}</span></div>`).join('');
-  const f = p.features || {};
+  const f = p.features || { changePct: p.changePct };
   return `<details><summary>入選理由</summary>${bars}
     <div>回檔 ${f.pullbackPct ?? '—'}%｜距整理區高 ${f.breakoutPct ?? '—'}%｜前波漲幅 ${f.peakGainPct ?? '—'}%｜近5日 ${f.ret5Pct ?? '—'}%｜法人5日比 ${f.inst5Ratio ?? '—'}%｜族群近5日中位 ${f.industryRet5Pct ?? '—'}%</div></details>`;
 }
@@ -365,7 +365,7 @@ function renderFullList() {
     <div class="toolbar mobileonly"><span class="muted">排序</span>${[['score','分數'],['changePct','漲跌'],['ret5Pct','近5日'],['pullbackPct','回檔'],['stopDistPct','停損距'],['close','價格'],['rank','排名']].map(([k,l]) => `<button class="chip ${state.fullSortKey === k ? 'active' : ''}" onclick="setFullSort('${k}')">${l}${state.fullSortKey === k ? (state.fullSortDir === 1 ? ' ▲' : ' ▼') : ''}</button>`).join('')}</div>
     ${cardPeriodToolbar()}
     ${priceToolbar(`顯示 ${rows.length}/${indBase.length} 檔${state.industryFilter ? `（產業篩選後，全部 ${base.length} 檔）` : ''}`)}
-    <div class="mobileonly">${cards}</div><div class="tablewrap desktoponly"><table><tr>${th('rank','排名')}${th('code','代號')}${th('name','名稱')}${th('industry','產業')}${th('close','收盤')}${th('changePct','漲跌')}${th('ret5Pct','近5日')}${th('pullbackPct','回檔')}${th('stopDistPct','停損距')}${th('instBuyRatio10','法人連買（近10日）')}${th('score','分數')}<th>狀態</th><th></th></tr>${body}</table></div>`;
+    <div class="cardgrid">${rows.map((p) => stockCard(p, p.rank, '', true)).join('')}</div>`;
 }
 
 function renderPattern() {
@@ -403,19 +403,18 @@ function renderChips() {
   const body = rows.map((p) => `<tr>
     <td>${p.rank}</td><td>${esc(p.code)}</td><td>${esc(p.name)}${changeTags(p, p.rank)}</td><td>${esc(p.industry)}</td>
     <td>${p.close}</td><td class="${cls(p.changePct)}">${pct(p.changePct)}</td>
-    <td>${p.streak} 日</td><td>${p.netAmt5Wan ?? '—'} 萬</td>
-    <td>${p.parties} 方（外${p.partyDetail[0]}／投${p.partyDetail[1]}／自${p.partyDetail[2]} 張）</td>
+    <td>${p.streak} 日</td>
     <td class="${cls(p.ratioChangePp)}">${p.ratioChangePp === null || p.ratioChangePp === undefined ? '—' : (p.ratioChangePp > 0 ? '+' : '') + p.ratioChangePp + 'pp'}</td>
     <td>${p.buyAvg ?? '—'}</td><td class="${cls(p.distBuyAvgPct)}">${pct(p.distBuyAvgPct)}</td>
     <td>${p.tdccPct ?? '—'}%</td>
     <td class="${cls(p.tdccPctChange)}">${p.tdccPctChange === null || p.tdccPctChange === undefined ? '累積中' : (p.tdccPctChange > 0 ? '+' : '') + p.tdccPctChange + 'pp'}</td>
     <td class="${cls(p.tdccPeopleChange)}">${p.tdccPeopleChange === null || p.tdccPeopleChange === undefined ? '累積中' : (p.tdccPeopleChange > 0 ? '+' : '') + p.tdccPeopleChange + ' 人'}</td>
-    <td><button class="small" onclick="toggleChart('${p.code}','${esc(p.name)}',null,'canvas')">K線</button></td></tr>${chartRowHtml(p.code, p.name, 16)}`).join('');
+    <td><button class="small" onclick="toggleChart('${p.code}','${esc(p.name)}',null,'canvas')">K線</button></td></tr>${chartRowHtml(p.code, p.name, 14)}`).join('');
   return `
     ${cardPeriodToolbar()}
     <div class="toolbar">${sortBtn('tdcc', '依大戶占率變化')}${sortBtn('netDesc', '淨買金額高→低')}${sortBtn('priceAsc', '價格低→高')}${sortBtn('priceDesc', '價格高→低')}</div>
     ${priceToolbar(`顯示 ${rows.length}/${ch.list.length} 檔`)}
-    <div class="tablewrap"><table><tr><th>排名</th><th>代號</th><th>名稱</th><th>產業</th><th>收盤</th><th>漲跌</th><th>法人連買</th><th>近5日淨買</th><th>多方同買</th><th>占比變化</th><th>買進均價</th><th>離均價</th><th>大戶占率</th><th>占率變化</th><th>大戶人數變化</th><th></th></tr>${body || '<tr><td colspan="16">目前無全符合股票</td></tr>'}</table></div>`;
+    ${rows.length ? `<div class="cardgrid">${rows.map((p) => stockCard(p, p.rank, '', true)).join('')}</div>` : '<p class="muted">目前無全符合股票</p>'}`;
 }
 
 function renderScoreboard() {
@@ -801,8 +800,7 @@ function drawTodayCharts() {
       const v = lo + (hi - lo) * k / 4, py = y(v);
       ctx.strokeStyle = '#ebedf2'; ctx.lineWidth = 1;
       ctx.beginPath(); ctx.moveTo(padL, py); ctx.lineTo(W - padR, py); ctx.stroke();
-      ctx.fillStyle = '#787b86';
-      ctx.fillText(v.toFixed(v < 100 ? 1 : 0), W - padR + 4, py + 3);
+
     }
     // 布林帶
     ctx.beginPath();
@@ -843,25 +841,29 @@ function drawTodayCharts() {
         ['支撐', support, '#1da362'],
         ['停損', support * 0.97, '#0c6b34'],
       ];
-      // 買入區間帶：月線 ±2%
+      // 買入區間帶：月線 ±2%（只畫線，不填色擋K棒）
+      const labels = [];
       if (ma20Now) {
-        const y1 = y(ma20Now * 1.02), y2 = y(ma20Now * 0.98);
-        ctx.fillStyle = 'rgba(31,111,224,0.13)';
-        ctx.fillRect(padL, Math.min(y1, y2), W - padL - padR, Math.abs(y2 - y1));
-        ctx.fillStyle = '#1f6fe0'; ctx.font = 'bold 10px sans-serif';
-        ctx.fillText('買入區間', W - padR + 4, (y1 + y2) / 2 - 1);
-        ctx.fillText((ma20Now * 0.98).toFixed(ma20Now < 100 ? 2 : 0) + '–' + (ma20Now * 1.02).toFixed(ma20Now < 100 ? 2 : 0), W - padR + 4, (y1 + y2) / 2 + 11);
+        for (const v of [ma20Now * 1.02, ma20Now * 0.98]) {
+          ctx.strokeStyle = 'rgba(31,111,224,0.7)'; ctx.lineWidth = 1; ctx.setLineDash([5, 3]);
+          ctx.beginPath(); ctx.moveTo(padL, y(v)); ctx.lineTo(W - padR, y(v)); ctx.stroke(); ctx.setLineDash([]);
+        }
+        labels.push({ text: '買入區間 ' + (ma20Now * 0.98).toFixed(ma20Now < 100 ? 1 : 0) + '–' + (ma20Now * 1.02).toFixed(ma20Now < 100 ? 1 : 0), y: y(ma20Now), color: '#1f6fe0' });
       }
-      ctx.font = 'bold 10px sans-serif';
       for (const [label, v, color] of lv) {
         if (!v || v < lo * 0.97 || v > hi * 1.03) continue;
         const py = y(v);
         ctx.strokeStyle = color; ctx.lineWidth = 1; ctx.setLineDash([5, 3]);
         ctx.beginPath(); ctx.moveTo(padL, py); ctx.lineTo(W - padR, py); ctx.stroke(); ctx.setLineDash([]);
-        ctx.fillStyle = color;
-        ctx.fillText(label, W - padR + 4, py - 1);
-        ctx.fillText(v.toFixed(v < 100 ? 2 : 0), W - padR + 4, py + 11);
+        labels.push({ text: label + ' ' + v.toFixed(v < 100 ? 1 : 0), y: py, color });
       }
+      // 右側標籤錯開，避免重疊
+      labels.sort((a, b) => a.y - b.y);
+      for (let i = 1; i < labels.length; i++) {
+        if (labels[i].y - labels[i - 1].y < 15) labels[i].y = labels[i - 1].y + 15;
+      }
+      ctx.font = 'bold 10px sans-serif';
+      for (const l of labels) { ctx.fillStyle = l.color; ctx.fillText(l.text, W - padR + 4, l.y + 3); }
     }
     // 成交量
     const volTop = padT + priceH + 6;
@@ -891,6 +893,7 @@ function render() {
     const bars = (data && data[state.cardPeriod || 'd'] && data[state.cardPeriod || 'd'].length) ? data[state.cardPeriod || 'd'] : (data && data.d);
     if (bars && bars.length) drawChart(cv, bars.slice(-Number(cv.dataset.bars || 90)));
   });
+  if (state.chartCode) drawInlineChart();
 }
 
 document.querySelectorAll('#tabs button').forEach((btn) => {
