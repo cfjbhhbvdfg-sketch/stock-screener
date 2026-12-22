@@ -468,7 +468,7 @@ function renderSearch(q) {
 let klineState = { code: null, name: '', period: 'd' };
 state.chartCode = null; state.chartPeriod = 'd'; state.chartName = ''; state.chartSource = 'tv';
 function chartToolbar(code, name) {
-  return `<div class="toolbar">${['d','w','m'].map((v) => `<button class="chip ${state.chartPeriod === v ? 'active' : ''}" onclick="toggleChart('${code}','${esc(name)}','${v}')">${{d:'日K',w:'週K',m:'月K'}[v]}</button>`).join('')}<span class="muted">${esc(code)} ${esc(name)}</span></div><div id="tvChart" style="height:380px"></div><canvas id="inlineCanvas" width="1000" height="320" style="display:none"></canvas>`;
+  return `<div class="toolbar">${['d','w','m'].map((v) => `<button class="chip ${state.chartPeriod === v ? 'active' : ''}" onclick="toggleChart('${code}','${esc(name)}','${v}','canvas')">${{d:'日K',w:'週K',m:'月K'}[v]}</button>`).join('')}<span class="muted">${esc(code)} ${esc(name)}</span></div><div id="tvChart" style="height:380px"></div><canvas id="inlineCanvas" class="cardchart" data-code="${esc(code)}" data-period="${state.chartPeriod}" style="display:none;height:300px"></canvas>`;
 }
 function chartRowHtml(code, name, colspan) {
   return state.chartCode === code ? `<tr><td colspan="${colspan}">${chartToolbar(code, name)}</td></tr>` : '';
@@ -489,7 +489,7 @@ function tvSymbol(code) {
 function drawInlineChart() {
   const box = document.getElementById('tvChart');
   if (!box) return;
-  if (state.chartSource === 'canvas') {
+  if (true) {
     box.style.display = 'none';
     const cv0 = document.getElementById('inlineCanvas');
     if (!cv0) return;
@@ -499,7 +499,8 @@ function drawInlineChart() {
     const bars0 = data0 && data0[state.chartPeriod];
     const ctx0 = cv0.getContext('2d');
     if (!bars0 || !bars0.length) { ctx0.fillStyle = '#5b6b85'; ctx0.font = '16px sans-serif'; ctx0.fillText('無 K 線資料（僅入選、候補、型態、籌碼與成績單個股提供）', 20, 40); return; }
-    drawChart(cv0, bars0);
+    cv0.dataset.code = state.chartCode; cv0.dataset.period = state.chartPeriod;
+    drawTodayCharts();
     return;
   }
   const fallback = () => {
@@ -770,13 +771,13 @@ function drawPickMarks(ctx, code, bars, xAt, y, top, bottom) {
 function drawTodayCharts() {
   document.querySelectorAll('canvas.cardchart').forEach((cv) => {
     const dpr = (window.devicePixelRatio || 1) * 2;
-    const cssW = cv.clientWidth || 520, cssH = 220;
+    const cssW = cv.clientWidth || 520, cssH = cv.clientHeight || 220;
     cv.width = Math.round(cssW * dpr); cv.height = Math.round(cssH * dpr);
     const ctx = cv.getContext('2d');
     ctx.scale(dpr, dpr);
     const raw = DATA.klines && DATA.klines[cv.dataset.code];
     const data = Array.isArray(raw) ? { d: raw } : raw;
-    const period = state.cardPeriod || 'd';
+    const period = cv.dataset.period || state.cardPeriod || 'd';
     const all = (data && data[period] && data[period].length) ? data[period] : (data && data.d);
     if (!all || !all.length) {
       ctx.fillStyle = '#93a1bd'; ctx.font = '13px sans-serif';
@@ -922,14 +923,22 @@ async function pickSearchStock(code) {
   }
   render();
 }
+function searchResultsHtml(q) {
+  const list = q ? (DATA.stockList || []).filter((x) => x.code.includes(q) || x.name.includes(q)).slice(0, 30) : [];
+  return list.length ? `<div class="toolbar">${list.map((x) => `<button class="chip" onclick="pickSearchStock('${x.code}')">${x.code} ${esc(x.name)}</button>`).join('')}</div>` : (q ? '<p class="muted">找不到符合的股票</p>' : '');
+}
+function onSearchInput(el) {
+  state.searchQ = el.value.trim();
+  const box = document.getElementById('searchResults');
+  if (box) box.innerHTML = searchResultsHtml(state.searchQ);
+}
 function renderSearch() {
   const q = (state.searchQ || '').trim();
-  const list = q ? (DATA.stockList || []).filter((x) => x.code.includes(q) || x.name.includes(q)).slice(0, 30) : [];
   const sel = state.searchStock;
   return `
-    <div class="toolbar"><input id="searchInput" placeholder="輸入代號或名稱，例：2330 或 台積電" value="${esc(q)}" style="flex:1;min-width:220px;padding:10px 14px;border-radius:999px;border:1px solid #c9d4e8;font-size:16px" oninput="state.searchQ=this.value;render();const el=document.getElementById('searchInput');el.focus();el.setSelectionRange(el.value.length,el.value.length)"></div>
+    <div class="toolbar"><input id="searchInput" placeholder="輸入代號或名稱，例：2330 或 台積電" value="${esc(q)}" autocomplete="off" style="flex:1;min-width:220px;padding:10px 14px;border-radius:999px;border:1px solid #c9d4e8;font-size:16px" oninput="onSearchInput(this)"></div>
     ${cardPeriodToolbar()}
-    ${list.length ? `<div class="toolbar">${list.map((x) => `<button class="chip" onclick="pickSearchStock('${x.code}')">${x.code} ${esc(x.name)}</button>`).join('')}</div>` : (q ? '<p class="muted">找不到符合的股票</p>' : '')}
+    <div id="searchResults">${searchResultsHtml(q)}</div>
     ${sel ? `<div class="cardgrid">${stockCard({ code: sel.code, name: sel.name, industry: sel.industry, close: sel.close, features: { changePct: sel.changePct } }, '', '', true)}</div>` : ''}`;
 }
 
@@ -937,8 +946,9 @@ function render() {
   if (!DATA) return;
   const views = { today: renderToday, pattern: renderPattern, chips: renderChips, fulllist: renderFullList, sectors: renderSectors, scoreboard: renderScoreboard, search: renderSearch };
   const app = $('#app');
-  app.classList.remove('page-in'); void app.offsetWidth; app.classList.add('page-in');
+  const scrollY = window.scrollY;
   app.innerHTML = views[state.tab]();
+  window.scrollTo(0, scrollY);
   drawSparks();
   drawTodayCharts();
   attachPinch();
