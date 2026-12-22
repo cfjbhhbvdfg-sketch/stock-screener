@@ -147,6 +147,7 @@
   <button data-tab="fulllist">完整名單</button>
   <button data-tab="sectors">族群強弱</button>
   <button data-tab="scoreboard">成績單</button>
+  <button data-tab="search">搜尋個股</button>
 </nav>
 <main>
   <div id="app"><p class="muted">載入 data.json 中…</p></div>
@@ -296,18 +297,23 @@ function renderToday() {
 }
 
 function batchHtml(b, showPicks) {
-  const rows = (b.picks || []).filter((p) => inPrice(p.signalClose ?? p.close ?? 0)).map((p) => `<tr>
+  const rows = (b.picks || []).filter((p) => inPrice(p.signalClose ?? p.close ?? 0)).map((p) => `<tr style="cursor:pointer" onclick="toggleChart('${p.code}','${esc(p.name)}',null,'canvas')">
     <td>${esc(p.code)} ${esc(p.name)}</td><td>${esc(p.industry || '')}</td>
     <td>${p.signalClose ?? '—'}</td><td>${p.entryPrice ?? '—'}</td>
     <td>${p.exitPrice ?? (p.latestClose ?? '—')}</td>
     <td>${esc(p.status || '')}</td>
     <td class="${cls(p.returnPct)}">${pct(p.returnPct)}</td>
-    <td><button class="small" onclick="toggleChart('${p.code}','${esc(p.name)}',null,'canvas')">K線</button></td></tr>${chartRowHtml(p.code, p.name, 8)}`).join('');
+    </tr>${chartRowHtml(p.code, p.name, 7)}`).join('');
   return `<div class="card" style="margin-bottom:12px">
     <div><strong>${esc(stratLabel(b.label))} ${esc(b.signalDate)}</strong>
     <span class="${cls(b.batchReturn)}" style="float:right;font-weight:700">${pct(b.batchReturn)}</span></div>
     <div class="meta">同期加權 ${pct(b.taiexPct)}｜0050 ${pct(b.etf0050Pct)}｜超額 vs 加權 ${b.excessVsTaiex ?? '—'}pp｜vs 0050 ${b.excessVs0050 ?? '—'}pp｜計入 ${b.includedCount ?? '—'} 檔・勝 ${b.winCount ?? '—'} 檔${b.completed ? '・已完成' : '・進行中'}</div>
-    ${showPicks ? `<div class="tablewrap"><table><tr><th>股票</th><th>產業</th><th>訊號收盤</th><th>進場</th><th>出場/最新</th><th>狀態</th><th>報酬</th><th></th></tr>${rows}</table></div>` : ''}
+    ${showPicks ? `<div class="tablewrap desktoponly"><table><tr><th>股票</th><th>產業</th><th>訊號收盤</th><th>進場</th><th>出場/最新</th><th>狀態</th><th>報酬</th></tr>${rows}</table></div>
+    <div class="mobileonly">${(b.picks || []).filter((p) => inPrice(p.signalClose ?? p.close ?? 0)).map((p) => `<div class="rowcard" style="cursor:pointer" onclick="toggleChart('${p.code}','${esc(p.name)}',null,'canvas')">
+      <div class="r1"><span class="rname">${esc(p.code)} ${esc(p.name)}</span><span class="rclose ${cls(p.returnPct)}">${pct(p.returnPct)}</span></div>
+      <div class="r2"><span>${esc(p.industry || '')}・訊號 ${p.signalClose ?? '—'}・進場 ${p.entryPrice ?? '—'}・最新 ${p.exitPrice ?? (p.latestClose ?? '—')}・${esc(p.status || '')}</span></div>
+      ${state.chartCode === p.code ? chartToolbar(p.code, p.name) : ''}
+    </div>`).join('')}</div>` : ''}
   </div>`;
 }
 
@@ -878,9 +884,58 @@ function drawTodayCharts() {
 }
 
 
+let searchHistory = null;
+async function ensureHistory() {
+  if (searchHistory) return searchHistory;
+  const res = await fetch('history.json');
+  searchHistory = await res.json();
+  return searchHistory;
+}
+function aggBars(bars, mode) {
+  const out = []; let cur = null, key = null;
+  for (const b of bars) {
+    const d = new Date(b[0] + 'T00:00:00');
+    let k;
+    if (mode === 'm') k = b[0].slice(0, 7);
+    else { const day = (d.getDay() + 6) % 7; const mon = new Date(d); mon.setDate(d.getDate() - day); k = mon.toISOString().slice(0, 10); }
+    if (k !== key) { key = k; cur = [b[0], b[1], b[2], b[3], b[4], b[5] || 0]; out.push(cur); }
+    else { cur[2] = Math.max(cur[2], b[2]); cur[3] = Math.min(cur[3], b[3]); cur[4] = b[4]; cur[5] += b[5] || 0; }
+  }
+  return out;
+}
+async function pickSearchStock(code) {
+  const meta = (DATA.stockList || []).find((x) => x.code === code);
+  if (!meta) return;
+  state.searchStock = meta;
+  if (!DATA.klines[code] || !DATA.klines[code].w || !DATA.klines[code].w.length) {
+    try {
+      const hist = await ensureHistory();
+      const bars = [];
+      for (const date of Object.keys(hist.days || {}).sort()) {
+        const b = hist.days[date].stocks && hist.days[date].stocks[code];
+        if (b) bars.push([date, b[0], b[1], b[2], b[3], b[4]]);
+      }
+      if (bars.length) {
+        DATA.klines[code] = { adj: false, d: bars.slice(-250), w: aggBars(bars, 'w').slice(-156), m: aggBars(bars, 'm') };
+      }
+    } catch (e) { /* 歷史檔載入失敗時保留原有K線 */ }
+  }
+  render();
+}
+function renderSearch() {
+  const q = (state.searchQ || '').trim();
+  const list = q ? (DATA.stockList || []).filter((x) => x.code.includes(q) || x.name.includes(q)).slice(0, 30) : [];
+  const sel = state.searchStock;
+  return `
+    <div class="toolbar"><input id="searchInput" placeholder="輸入代號或名稱，例：2330 或 台積電" value="${esc(q)}" style="flex:1;min-width:220px;padding:10px 14px;border-radius:999px;border:1px solid #c9d4e8;font-size:16px" oninput="state.searchQ=this.value;render();const el=document.getElementById('searchInput');el.focus();el.setSelectionRange(el.value.length,el.value.length)"></div>
+    ${cardPeriodToolbar()}
+    ${list.length ? `<div class="toolbar">${list.map((x) => `<button class="chip" onclick="pickSearchStock('${x.code}')">${x.code} ${esc(x.name)}</button>`).join('')}</div>` : (q ? '<p class="muted">找不到符合的股票</p>' : '')}
+    ${sel ? `<div class="cardgrid">${stockCard({ code: sel.code, name: sel.name, industry: sel.industry, close: sel.close, features: { changePct: sel.changePct } }, '', '', true)}</div>` : ''}`;
+}
+
 function render() {
   if (!DATA) return;
-  const views = { today: renderToday, pattern: renderPattern, chips: renderChips, fulllist: renderFullList, sectors: renderSectors, scoreboard: renderScoreboard };
+  const views = { today: renderToday, pattern: renderPattern, chips: renderChips, fulllist: renderFullList, sectors: renderSectors, scoreboard: renderScoreboard, search: renderSearch };
   const app = $('#app');
   app.classList.remove('page-in'); void app.offsetWidth; app.classList.add('page-in');
   app.innerHTML = views[state.tab]();
