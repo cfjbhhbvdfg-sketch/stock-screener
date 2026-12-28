@@ -144,6 +144,8 @@
   <button data-tab="today" class="active">今日名單</button>
   <button data-tab="pattern">型態選股</button>
   <button data-tab="chips">籌碼篩選</button>
+  <button data-tab="etf">ETF選擇</button>
+  <button data-tab="market">大盤趨勢</button>
   <button data-tab="fulllist">完整名單</button>
   <button data-tab="sectors">族群強弱</button>
   <button data-tab="scoreboard">成績單</button>
@@ -267,7 +269,7 @@ function stockCard(p, rank, extraHtml, hideMeta) {
       <div class="vclose ${cls(f.changePct)}">收 ${p.close} ${pct(f.changePct)}</div>
     </div>
     ${hot ? `<span class="hot">過熱　60日 +${Math.round(f.ret60Pct)}%</span>` : ''}
-    <canvas class="cardchart" data-code="${esc(p.code)}" data-pickdates="${esc((p.pickDates || []).join(','))}"></canvas>
+    <canvas class="cardchart" data-code="${esc(p.code)}" data-bars="${p.chartBars || 90}" data-pickdates="${esc((p.pickDates || []).join(','))}"></canvas>
 
     ${extraHtml || ''}
     </div>`;
@@ -421,6 +423,79 @@ function renderChips() {
     <div class="toolbar">${sortBtn('tdcc', '依大戶占率變化')}${sortBtn('netDesc', '淨買金額高→低')}${sortBtn('priceAsc', '價格低→高')}${sortBtn('priceDesc', '價格高→低')}</div>
     ${priceToolbar(`顯示 ${rows.length}/${ch.list.length} 檔`)}
     ${rows.length ? `<div class="cardgrid">${rows.map((p) => stockCard(p, p.rank, '', true)).join('')}</div>` : '<p class="muted">目前無全符合股票</p>'}`;
+}
+
+
+state.etfCat = '全部'; state.sortEtf = 'score';
+function setEtfCat(v) { state.etfCat = v; render(); }
+function setSortEtf(v) { state.sortEtf = v; render(); }
+function renderEtf() {
+  const etf = DATA.etf;
+  if (!etf || !etf.list) return '<p class="muted">ETF 資料尚未產生，下次更新（Actions 執行）後顯示。</p>';
+  const cats = ['全部', '股票型', '高股息', '債券型', '主動式', '海外型'];
+  let rows = etf.list.map((p, i) => ({ ...p, rank: i + 1 }))
+    .filter((p) => state.etfCat === '全部' || (p.tags || [p.industry]).includes(state.etfCat))
+    .filter((p) => inPrice(p.close));
+  if (state.sortEtf === 'pullback') rows = [...rows].sort((a, b) => (b.features.pullbackPct ?? 0) - (a.features.pullbackPct ?? 0));
+  else if (state.sortEtf === 'priceAsc') rows = [...rows].sort((a, b) => a.close - b.close);
+  else if (state.sortEtf === 'priceDesc') rows = [...rows].sort((a, b) => b.close - a.close);
+  const catBtn = (v) => `<button class="chip ${state.etfCat === v ? 'active' : ''}" onclick="setEtfCat('${v}')">${v}</button>`;
+  const sortBtn = (v, label) => `<button class="chip ${state.sortEtf === v ? 'active' : ''}" onclick="setSortEtf('${v}')">${label}</button>`;
+  const cards = rows.map((p) => {
+    const f = p.features || {};
+    const info = `<div class="r2" style="padding:8px 2px 0">價位分數 <strong>${p.score}</strong>｜距120日高回檔 ${f.pullbackPct ?? '—'}%｜RSI ${f.rsi ?? '—'}｜距月線 <span class="${cls(f.distMa20Pct)}">${pct(f.distMa20Pct)}</span>｜近20日 <span class="${cls(f.ret20Pct)}">${pct(f.ret20Pct)}</span><br>參考分批區 ${f.buyZoneLow ?? '—'}–${f.buyZoneHigh ?? '—'}｜季線${f.support ?? '—'}｜追價上限 ${f.chaseCap ?? '—'}</div>`;
+    return stockCard(p, p.rank, info, true);
+  }).join('');
+  return `
+    <div class="toolbar">${cats.map(catBtn).join('')}</div>
+    <div class="toolbar">${sortBtn('score', '依價位分數')}${sortBtn('pullback', '回檔深→淺')}${sortBtn('priceAsc', '價格低→高')}${sortBtn('priceDesc', '價格高→低')}</div>
+    ${cardPeriodToolbar()}
+    ${priceToolbar(`顯示 ${rows.length}/${etf.eligibleCount} 檔符合（全ETF ${etf.universeCount} 檔，排除槓桿反向期貨 ${etf.excludedLeveragedCount} 檔）`)}
+    <div class="cardgrid">${cards || '<p class="muted">此分類目前無符合價位的 ETF</p>'}</div>`;
+}
+
+
+function renderMarket() {
+  const mk = DATA.market;
+  if (!mk || !mk['0050']) return '<p class="muted">大盤資料尚未產生，下次更新（Actions 執行）後顯示。</p>';
+  const m = mk['0050'], m2 = mk['006208'], st = mk.state || {};
+  const toneColor = st.tone === 'buy' ? '#ea580c' : st.tone === 'up' ? '#089981' : '#64748b';
+  const trancheRows = m.tranches.map((t, k) => {
+    const t2 = m2 ? m2.tranches[k] : null;
+    return `<tr style="${t.reached ? 'background:#fee2e2' : ''}"><td>回檔 ${t.drawdownPct}%（資金 ${t.weightPct}%）</td><td>${t.price}</td><td>${t2 ? t2.price : '—'}</td><td>${t.reached ? '<strong style="color:#dc2626">已到</strong>' : '未到'}</td></tr>`;
+  }).join('');
+  const b = mk.breadth, v = mk.valuation;
+  const indRows = [
+    ['RSI(14)', m.rsi], ['近20日', pct(m.ret20Pct)], ['近60日', pct(m.ret60Pct)],
+    ['月線／季線／年線', `${m.ma20} / ${m.ma60} / ${m.ma240}`],
+    ['距年線', pct(m.distMa240Pct)],
+    ...(b ? [['站上月線家數', `${b.aboveMa20Pct}%（${b.total} 檔）`], ['今日上漲家數', `${b.advancersPct}%`]] : []),
+    ...(v ? [['市場本益比中位數', `${v.pe}${v.pePercentile !== null ? `（分位 ${v.pePercentile}）` : `（累積 ${v.historyDays} 日）`}`],
+             ['股價淨值比中位數', `${v.pb}${v.pbPercentile !== null ? `（分位 ${v.pbPercentile}）` : ''}`],
+             ['殖利率中位數', `${v.yield}%`]] : []),
+  ].map(([k, val]) => `<tr><td>${k}</td><td style="text-align:right"><strong>${val}</strong></td></tr>`).join('');
+  const epRows = (mk.episodes || []).map((e) => `<tr><td>${e.startDate}</td><td>${e.maxDrawdownPct}%</td><td>${e.tranchesHit}/5 批（${e.spentPct}%）</td><td class="${cls(e.trancheRet250Pct)}">${e.trancheRet250Pct === null ? '進行中' : pct(e.trancheRet250Pct)}</td><td class="${cls(e.lumpRet250Pct)}">${e.lumpRet250Pct === null ? '—' : pct(e.lumpRet250Pct)}</td></tr>`).join('');
+  const card0050 = stockCard({ code: '0050', name: m.name, industry: '市值型', close: m.close, chartBars: 250, features: { changePct: null } }, 1, '', true);
+  const card006208 = m2 ? stockCard({ code: '006208', name: m2.name, industry: '市值型', close: m2.close, chartBars: 250, features: { changePct: null } }, 2, '', true) : '';
+  return `
+    <div class="card" style="padding:16px;margin-bottom:14px">
+      <div style="display:flex;align-items:center;gap:14px">
+        <div style="width:44px;height:44px;border-radius:50%;background:${toneColor};flex:none"></div>
+        <div>
+          <div style="font-size:24px;font-weight:800">${esc(st.label || '')}</div>
+          <div class="muted">0050 收 ${m.close}｜距年線 ${pct(m.distMa240Pct)}｜距250日高回檔 ${m.drawdownPct}%</div>
+        </div>
+      </div>
+      <div style="margin-top:10px;font-weight:700;color:${toneColor}">${esc(st.note || '')}</div>
+    </div>
+    ${cardPeriodToolbar()}
+    <div class="cardgrid">${card0050}${card006208}</div>
+    <h2>分批買入區（距250日高回檔，資金越跌越重）</h2>
+    <table><thead><tr><th>批次</th><th>0050</th><th>006208</th><th>狀態</th></tr></thead><tbody>${trancheRows}</tbody></table>
+    <h2>輔助指標</h2>
+    <table><tbody>${indRows}</tbody></table>
+    <h2>過去回檔事件（分批 vs 一次買滿，一年後）</h2>
+    <table><thead><tr><th>回檔10%起點</th><th>最大回檔</th><th>觸發批次</th><th>分批報酬</th><th>一次買滿</th></tr></thead><tbody>${epRows}</tbody></table>`;
 }
 
 function renderScoreboard() {
@@ -944,7 +1019,7 @@ function renderSearch() {
 
 function render() {
   if (!DATA) return;
-  const views = { today: renderToday, pattern: renderPattern, chips: renderChips, fulllist: renderFullList, sectors: renderSectors, scoreboard: renderScoreboard, search: renderSearch };
+  const views = { today: renderToday, pattern: renderPattern, chips: renderChips, etf: renderEtf, market: renderMarket, fulllist: renderFullList, sectors: renderSectors, scoreboard: renderScoreboard, search: renderSearch };
   const app = $('#app');
   const scrollY = window.scrollY;
   app.innerHTML = views[state.tab]();

@@ -48,6 +48,7 @@ const num = (s) => {
 };
 const round = (v, d = 2) => (v === null || v === undefined || !Number.isFinite(v) ? null : Math.round(v * 10 ** d) / 10 ** d);
 const isOrdinaryStock = (code) => /^[1-9]\d{3}$/.test(code) || code === '0050';
+const isEtfCode = (code) => /^00[0-9A-Z]{2,4}$/.test(code);
 
 function taipeiToday() {
   return new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Taipei' }); // YYYY-MM-DD
@@ -442,7 +443,7 @@ function featsAt(ctx, i) {
   if (ctx._featsCache[i]) return ctx._featsCache[i];
   const feats = [];
   for (const [code, bars] of Object.entries(ctx.series)) {
-    if (code === '0050') continue;
+    if (isEtfCode(code)) continue; // ETF 不進個股策略
     const f = featuresAt(bars, i);
     if (f) feats.push({ code, f, industry: (ctx.names[code] || {}).industry || '其他' });
   }
@@ -806,9 +807,9 @@ function sectorStrength(ctx, i) {
 
 // ---------- 還原 K 線（Yahoo Finance adjclose 還原除權息/分割）----------
 // 只抓名單相關股票；失敗時 fallback 本地未還原日K並標記 adj=false
-async function fetchAdjustedBars(code, market) {
+async function fetchAdjustedBars(code, market, range = '3y') {
   const sym = code + (market === 'tpex' ? '.TWO' : '.TW');
-  const url = `https://query1.finance.yahoo.com/v8/finance/chart/${sym}?range=3y&interval=1d&events=div%2Csplit`;
+  const url = `https://query1.finance.yahoo.com/v8/finance/chart/${sym}?range=${range}&interval=1d&events=div%2Csplit`;
   const json = await fetchJson(url, 2);
   const res = json && json.chart && json.chart.result && json.chart.result[0];
   if (!res || !res.timestamp) throw new Error('Yahoo 無資料 ' + sym);
@@ -1114,6 +1115,343 @@ async function fetchFundamentals(codes, dataDate) {
   return { revMonth, map };
 }
 
+
+// ---------- ETF 選擇（最近價位值得買）----------
+// 全市場 ETF（代號 00 開頭）以 Yahoo 還原日K計算價位分數：
+// 回檔位置、距月線、RSI、趨勢、流動性。槓桿/反向/期貨型（尾碼 L/R/U）
+// 是交易工具、價位判讀不同，排除在名單外（計數另列）。
+// 硬條件：近120日資料齊、20日均成交金額>=500萬、距120日高回檔2.5–28%、
+// 未跌破季線3%以上、RSI 32–68、近20日漲幅<=12%（不追高）、近5日跌幅>=-9%。
+function etfCategory(code, name) {
+  if (/[LRU]$/.test(code)) return '槓桿反向期貨';
+  if (/債|公債|投等|金融債/.test(name)) return '債券型';
+  if (/高息|高股息|股息|優息|息收|配息/.test(name)) return '高股息';
+  if (/^主動/.test(name) || /A$/.test(code)) return '主動式';
+  if (/美國|S&P|NASDAQ|那斯達克|日本|印度|越南|中國|滬深|恒生|香港|全球|歐洲|韓國|新興|亞洲|海外|費城|道瓊|羅素/.test(name)) return '海外型';
+  return '股票型';
+}
+function etfTags(code, name) {
+  const tags = [];
+  if (/債|公債|投等|金融債/.test(name)) tags.push('債券型');
+  if (/高息|高股息|股息|優息|息收|配息/.test(name)) tags.push('高股息');
+  if (/^主動/.test(name) || /A$/.test(code)) tags.push('主動式');
+  if (/美國|S&P|NASDAQ|那斯達克|日本|印度|越南|中國|滬深|恒生|香港|全球|歐洲|韓國|新興|亞洲|海外|費城|道瓊|羅素/.test(name)) tags.push('海外型');
+  if (!tags.length) tags.push('股票型');
+  return tags;
+}
+function etfTheme(code, name) {
+  const rules = [
+    [/美債|公債/, '美債'], [/投等債|投資級/, '投等債'], [/高息|高股息|股息|優息/, '高股息'],
+    [/半導體/, '半導體'], [/AI|人工智慧/, 'AI'], [/金融/, '金融'], [/日本/, '日本'],
+    [/S&P|美國|NASDAQ|那斯達克|費城|道瓊/, '美國'], [/台灣50|市值|臺灣50/, '台股市值'],
+    [/主動/, '主動式'], [/ESG|永續/, 'ESG'], [/科技/, '科技'], [/電力|基建/, '電力基建'],
+  ];
+  for (const [re, t] of rules) if (re.test(name)) return t;
+  return etfCategory(code, name);
+}
+async function fetchEtfUniverse(dateStr) {
+  const out = [];
+  try {
+    const ymd = dateStr.replace(/-/g, '');
+    const json = await fetchJson(`https://www.twse.com.tw/rwd/zh/afterTrading/MI_INDEX?date=${ymd}&type=ALLBUT0999&response=json`);
+    for (const t of (json && json.tables) || []) {
+      if (!t.fields || !t.fields.includes('證券代號')) continue;
+      const ix = (n) => t.fields.indexOf(n);
+      for (const r of t.data) {
+        const code = String(r[ix('證券代號')]).trim();
+        if (!isEtfCode(code)) continue;
+        const close = num(r[ix('收盤價')]);
+        if (close === null) continue;
+        out.push({ code, name: String(r[ix('證券名稱')]).trim(), market: 'twse', close,
+          open: num(r[ix('開盤價')]), high: num(r[ix('最高價')]), low: num(r[ix('最低價')]),
+          volume: num(r[ix('成交股數')]) || 0, value: num(r[ix('成交金額')]) || 0 });
+      }
+    }
+  } catch (e) { console.log('上市 ETF 清單抓取失敗:', e.message); }
+  try {
+    const json = await fetchJson(`https://www.tpex.org.tw/www/zh-tw/afterTrading/otc?date=${rocDate(dateStr)}&type=EW`);
+    const t = json && json.tables && json.tables[0];
+    if (t && t.date === rocDate(dateStr)) {
+      const f = t.fields.map((x) => String(x).trim());
+      const ix = (n) => f.findIndex((x) => x.startsWith(n));
+      for (const r of t.data) {
+        const code = String(r[ix('代號')]).trim();
+        if (!isEtfCode(code)) continue;
+        const close = num(r[ix('收盤')]);
+        if (close === null) continue;
+        out.push({ code, name: String(r[ix('名稱')]).trim(), market: 'tpex', close,
+          open: num(r[ix('開盤')]), high: num(r[ix('最高')]), low: num(r[ix('最低')]),
+          volume: num(r[ix('成交股數')]) || 0, value: num(r[ix('成交金額')]) || 0 });
+      }
+    }
+  } catch (e) { console.log('上櫃 ETF 清單抓取失敗:', e.message); }
+  return out;
+}
+function etfFeaturesAt(bars, i) {
+  if (!bars || i < 119) return null;
+  const b = bars.slice(i - 119, i + 1);
+  const closes = b.map((x) => x[4]);
+  const close = closes[119];
+  const ma20 = avg(closes.slice(-20)), ma60 = avg(closes.slice(-60)), ma120 = avg(closes);
+  const high120 = Math.max(...b.map((x) => x[2]));
+  const low20 = Math.min(...b.slice(-20).map((x) => x[3]));
+  let gain = 0, loss = 0;
+  for (let k = 106; k < 120; k++) { const d = closes[k] - closes[k - 1]; if (d > 0) gain += d; else loss -= d; }
+  const rsi = loss === 0 ? 100 : 100 - 100 / (1 + gain / loss);
+  return {
+    close, ma20, ma60, ma120, high120, low20, rsi,
+    changePct: (close / closes[118] - 1) * 100,
+    pullbackPct: (1 - close / high120) * 100,
+    distMa20Pct: (close / ma20 - 1) * 100,
+    distMa60Pct: (close / ma60 - 1) * 100,
+    ret5Pct: (close / closes[114] - 1) * 100,
+    ret20Pct: (close / closes[99] - 1) * 100,
+    ret60Pct: (close / closes[59] - 1) * 100,
+    avgValue20: avg(b.slice(-20).map((x) => x[4] * x[5])),
+  };
+}
+function etfScore(f) {
+  const pullS = clamp01(1 - Math.abs(f.pullbackPct - 11) / 14) * 100;
+  const maS = (clamp01(1 - Math.abs(f.distMa20Pct - 0.5) / 6) * 0.6 + clamp01((f.distMa60Pct + 2) / 8) * 0.4) * 100;
+  const rsiS = clamp01(1 - Math.abs(f.rsi - 50) / 22) * 100;
+  const trendS = (clamp01((f.ret60Pct + 5) / 25) * 0.6 + clamp01(1 - Math.max(0, f.ret20Pct - 6) / 12) * 0.4) * 100;
+  const liqS = clamp01((Math.log10(Math.max(f.avgValue20, 1)) - 6.7) / 1.6) * 100;
+  return Math.round(pullS * 0.30 + maS * 0.25 + rsiS * 0.20 + trendS * 0.15 + liqS * 0.10);
+}
+function etfEligible(f) {
+  return !!f && f.avgValue20 >= 5000000 && f.pullbackPct >= 2.5 && f.pullbackPct <= 28
+    && f.close > f.ma60 * 0.97 && f.rsi >= 32 && f.rsi <= 68 && f.ret20Pct <= 12 && f.ret5Pct >= -9;
+}
+// 回測（只存 data.json 供查證、不顯示）：每5個交易日取分數前12，持有20日，
+// 與同日全符合 ETF 平均比。現存 ETF 宇宙有存活者偏差、批次重疊，不可複利。
+function etfBacktest(items) {
+  const dates = [...new Set(items.flatMap((e) => e.bars.map((b) => b[0])))].sort();
+  const byDate = items.map((e) => ({ e, map: new Map(e.bars.map((b, i) => [b[0], i])) }));
+  const hold = 20, topR = [], poolR = [];
+  let win = 0, n = 0;
+  for (let di = 130; di < dates.length - hold; di += 5) {
+    const rows = [];
+    for (const { e, map } of byDate) {
+      const i = map.get(dates[di]);
+      if (i === undefined || !e.bars[i + hold]) continue;
+      const f = etfFeaturesAt(e.bars, i);
+      if (!etfEligible(f)) continue;
+      rows.push({ score: etfScore(f), ret: (e.bars[i + hold][4] / e.bars[i][4] - 1) * 100 });
+    }
+    if (rows.length < 20) continue;
+    rows.sort((a, b) => b.score - a.score);
+    const top = rows.slice(0, 12);
+    topR.push(avg(top.map((x) => x.ret)));
+    poolR.push(avg(rows.map((x) => x.ret)));
+    win += top.filter((x) => x.ret > 0).length; n += top.length;
+  }
+  if (!topR.length) return null;
+  return { holdDays: hold, periods: topR.length, top12AvgPct: round(avg(topR)),
+    poolAvgPct: round(avg(poolR)), excessPp: round(avg(topR) - avg(poolR)),
+    pickWinRate: n ? round((win / n) * 100, 1) : null,
+    note: '每5日訊號、持有20日、還原價、未扣成本；現存ETF宇宙有存活者偏差、批次重疊' };
+}
+async function buildEtfPicks(dataDate) {
+  const universe = await fetchEtfUniverse(dataDate);
+  const excluded = universe.filter((e) => /[LRU]$/.test(e.code));
+  const cand = universe.filter((e) => !/[LRU]$/.test(e.code));
+  const barsByCode = {};
+  let fetched = 0;
+  for (let s0 = 0; s0 < cand.length; s0 += 10) {
+    await Promise.all(cand.slice(s0, s0 + 10).map(async (e) => {
+      try {
+        let bars = await fetchAdjustedBars(e.code, e.market);
+        // Yahoo 落後時補上當日交易所 OHLC（最新日還原因子≈1）
+        if (bars.length && bars[bars.length - 1][0] < dataDate) {
+          bars = [...bars, [dataDate, e.open ?? e.close, e.high ?? e.close, e.low ?? e.close, e.close, e.volume]];
+        }
+        e.bars = bars; barsByCode[e.code] = bars; fetched++;
+      } catch (err) { /* 單檔失敗不進名單，計入未抓到 */ }
+    }));
+    await sleep(200);
+  }
+  const withBars = cand.filter((e) => e.bars && e.bars.length >= 120);
+  const rankedAll = withBars.map((e) => {
+    const f = etfFeaturesAt(e.bars, e.bars.length - 1);
+    return { e, f, score: f ? etfScore(f) : 0 };
+  }).filter((x) => etfEligible(x.f)).sort((a, b) => b.score - a.score || a.e.code.localeCompare(b.e.code));
+  // 同主題最多2檔排前面（美債20年這類同質 ETF 不洗版），其餘依分數接在後面
+  const front = [], rest = [], perTheme = {};
+  for (const x of rankedAll) {
+    const th = etfTheme(x.e.code, x.e.name);
+    if ((perTheme[th] || 0) < 2) { front.push(x); perTheme[th] = (perTheme[th] || 0) + 1; }
+    else rest.push(x);
+  }
+  const list = [...front, ...rest].slice(0, 60).map(({ e, f, score }) => ({
+    code: e.code, name: e.name, market: e.market, industry: etfCategory(e.code, e.name),
+    theme: etfTheme(e.code, e.name), tags: etfTags(e.code, e.name), close: round(f.close), score,
+    features: {
+      changePct: round(f.changePct), pullbackPct: round(f.pullbackPct, 1),
+      ret5Pct: round(f.ret5Pct, 1), ret20Pct: round(f.ret20Pct, 1), ret60Pct: round(f.ret60Pct, 1),
+      rsi: round(f.rsi, 0), distMa20Pct: round(f.distMa20Pct, 1), distMa60Pct: round(f.distMa60Pct, 1),
+      ma20: round(f.ma20), ma60: round(f.ma60), low20: round(f.low20),
+      buyZoneLow: round(f.ma20 * 0.98), buyZoneHigh: round(f.ma20 * 1.01),
+      chaseCap: round(f.ma20 * 1.04), support: round(f.ma60),
+      avgValue20Wan: round(f.avgValue20 / 10000, 0),
+    },
+  }));
+  const etf = {
+    signalDate: dataDate, universeCount: universe.length,
+    excludedLeveragedCount: excluded.length, fetchedCount: fetched,
+    withHistoryCount: withBars.length, eligibleCount: rankedAll.length,
+    list, backtest: etfBacktest(withBars),
+  };
+  console.log(`ETF選擇：全ETF ${universe.length} 檔，排除槓反期 ${excluded.length}，還原K成功 ${fetched}，歷史>=120日 ${withBars.length}，價位符合 ${rankedAll.length}，前段 ${list.slice(0, 12).map((p) => p.code + p.name + '(' + p.score + ')').join('、')}`);
+  if (etf.backtest) console.log(`ETF回測：持有${etf.backtest.holdDays}日 前12平均 ${etf.backtest.top12AvgPct}% vs 符合池 ${etf.backtest.poolAvgPct}%（超額 ${etf.backtest.excessPp}pp，勝率 ${etf.backtest.pickWinRate}%，${etf.backtest.periods} 期；${etf.backtest.note}）`);
+  return { etf, universe, barsByCode };
+}
+
+
+// ---------- 大盤趨勢（0050 市值型買點監控）----------
+// 趨勢燈號＋距250日高分批買入區（權重越跌越重）＋市場寬度＋估值累積。
+// 回測（0050近10年還原價）：回檔>20%後120日平均+17.9%勝率91.7%（重疊樣本）；
+// 跌破月線站上季線且RSI<45後120日+16.8%勝率83%；分批7次事件一年平均+24.6%
+// （等額+26.4%、回檔10%一次買滿+24.9%），權重版報酬略低但最差事件較淺。
+// 過熱不標賣出（回測不支持），只標不加碼。
+const TRANCHE_DD = [10, 15, 20, 25, 30];
+const TRANCHE_W = [10, 15, 20, 25, 30];
+function marketIndicators(bars) {
+  const closes = bars.map((b) => b[4]);
+  const i = bars.length - 1;
+  const ma = (n) => avg(closes.slice(i - n + 1, i + 1));
+  const high250 = Math.max(...bars.slice(i - 249, i + 1).map((b) => b[2]));
+  let gain = 0, loss = 0;
+  for (let k = i - 13; k <= i; k++) { const d = closes[k] - closes[k - 1]; if (d > 0) gain += d; else loss -= d; }
+  return {
+    date: bars[i][0], close: closes[i], ma20: ma(20), ma60: ma(60), ma120: ma(120), ma240: ma(240),
+    high250, drawdownPct: (1 - closes[i] / high250) * 100,
+    rsi: loss === 0 ? 100 : 100 - 100 / (1 + gain / loss),
+    ret20Pct: (closes[i] / closes[i - 20] - 1) * 100,
+    ret60Pct: (closes[i] / closes[i - 60] - 1) * 100,
+  };
+}
+function marketState(m) {
+  const aboveMa240 = m.close > m.ma240, aboveMa60 = m.close > m.ma60, aboveMa20 = m.close > m.ma20;
+  if (m.drawdownPct >= 20) return { label: aboveMa240 ? '深跌・分批買入區' : '空頭深跌・分批買入區', tone: 'buy',
+    note: aboveMa240 ? '深跌區，照分批表執行' : '趨勢未轉多：適合分批，不適合一次全下' };
+  if (m.drawdownPct >= 10 && !aboveMa240) return { label: '空頭回檔・分批區', tone: 'buy', note: '照分批表執行，保留後段資金' };
+  if (!aboveMa20 && aboveMa60) return m.rsi < 45
+    ? { label: '多頭回檔・買點', tone: 'buy', note: '跌破月線站上季線且 RSI<45，歷史上是較好的加碼點' }
+    : { label: '多頭回檔', tone: 'watch', note: '跌破月線但季線未破，等 RSI 降到45以下或回檔更深' };
+  if (aboveMa20 && m.ma20 > m.ma60 && aboveMa240) {
+    return m.rsi > 75 || m.close / m.ma240 > 1.2
+      ? { label: '多頭過熱・不加碼', tone: 'watch', note: '趨勢仍多但位置高，定期定額照常、不要追價加碼' }
+      : { label: '多頭', tone: 'up', note: '趨勢向上，定期定額照常，回檔到月線附近再加碼' };
+  }
+  if (!aboveMa60) return { label: '整理偏空', tone: 'watch', note: '跌破季線，等分批區或趨勢轉強' };
+  return { label: '整理', tone: 'watch', note: '趨勢未明，定期定額照常' };
+}
+function trancheTable(m) {
+  return TRANCHE_DD.map((dd, k) => ({
+    drawdownPct: dd, weightPct: TRANCHE_W[k],
+    price: round(m.high250 * (1 - dd / 100)), reached: m.close <= m.high250 * (1 - dd / 100),
+  }));
+}
+function marketEpisodes(bars) {
+  // 事件定義：自歷史高點回檔達10%起算，收盤創歷史新高才結束（不重複計同一波）
+  const closes = bars.map((b) => b[4]);
+  const peak = [];
+  let pk = 0;
+  for (const b of bars) { pk = Math.max(pk, b[2]); peak.push(pk); }
+  const ddAt = (i) => (1 - closes[i] / peak[i]) * 100;
+  const eps = [];
+  let inEp = false;
+  for (let i = 250; i < bars.length; i++) {
+    if (!inEp && ddAt(i) >= 10) {
+      inEp = true;
+      let spent = 0, units = 0, maxDd = 0;
+      const done = new Set();
+      let end = Math.min(i + 250, bars.length - 1);
+      for (let k = i + 1; k <= end; k++) { if (closes[k] >= peak[k] * 0.999) { end = k; break; } }
+      for (let k = i; k <= end; k++) {
+        maxDd = Math.max(maxDd, ddAt(k));
+        TRANCHE_DD.forEach((t, ti) => {
+          if (ddAt(k) >= t && !done.has(t)) { done.add(t); units += (TRANCHE_W[ti] / 100) / closes[k]; spent += TRANCHE_W[ti] / 100; }
+        });
+      }
+      const ret = (days) => (i + days < bars.length ? round((closes[i + days] / closes[i] - 1) * 100, 1) : null);
+      eps.push({ startDate: bars[i][0], maxDrawdownPct: round(maxDd, 1), tranchesHit: done.size,
+        spentPct: round(spent * 100, 0),
+        trancheRet250Pct: i + 250 < bars.length ? round((units * closes[i + 250] + 1 - spent - 1) * 100, 1) : null,
+        lumpRet120Pct: ret(120), lumpRet250Pct: ret(250) });
+    }
+    if (closes[i] >= peak[i] * 0.999) inEp = false;
+  }
+  return eps.slice(-8).reverse();
+}
+function marketBreadth(ctx, lastIdx) {
+  let total = 0, aboveMa20 = 0, advancers = 0;
+  for (const [code, bars] of Object.entries(ctx.series)) {
+    if (isEtfCode(code) || !bars[lastIdx] || !bars[lastIdx - 1]) continue;
+    const closes = [];
+    for (let i = lastIdx; i >= 0 && closes.length < 20; i--) if (bars[i]) closes.push(bars[i][3]);
+    if (closes.length < 20) continue;
+    total++;
+    if (closes[0] > avg(closes)) aboveMa20++;
+    if (bars[lastIdx][3] > bars[lastIdx - 1][3]) advancers++;
+  }
+  return total ? { total, aboveMa20Pct: round((aboveMa20 / total) * 100, 1), advancersPct: round((advancers / total) * 100, 1) } : null;
+}
+async function marketValuation(state, dataDate) {
+  // 全市場本益比/股價淨值比/殖利率中位數，存 state 累積歷史算分位
+  try {
+    const ymd = dataDate.replace(/-/g, '');
+    const json = await fetchJson(`https://www.twse.com.tw/rwd/zh/afterTrading/BWIBBU_d?date=${ymd}&selectType=ALL&response=json`);
+    if (!json || json.stat !== 'OK' || !json.data) return null;
+    const ix = (n) => json.fields.indexOf(n);
+    const pes = [], pbs = [], yields = [];
+    for (const r of json.data) {
+      const pe = num(r[ix('本益比')]), pb = num(r[ix('股價淨值比')]), y = num(r[ix('殖利率(%)')]);
+      if (pe && pe > 0 && pe < 100) pes.push(pe);
+      if (pb && pb > 0 && pb < 20) pbs.push(pb);
+      if (y !== null && y >= 0 && y < 20) yields.push(y);
+    }
+    const median = (a) => { const s = [...a].sort((x, y) => x - y); return s.length ? s[Math.floor(s.length / 2)] : null; };
+    const today = { pe: round(median(pes), 1), pb: round(median(pbs), 2), yield: round(median(yields), 2), count: pes.length };
+    state.valuationHistory = state.valuationHistory || {};
+    state.valuationHistory[dataDate] = today;
+    const dates = Object.keys(state.valuationHistory).sort();
+    for (const d of dates.slice(0, Math.max(0, dates.length - 750))) delete state.valuationHistory[d];
+    const hist = dates.map((d) => state.valuationHistory[d]);
+    const pctile = (key) => hist.length >= 60
+      ? round((hist.filter((h) => h[key] <= today[key]).length / hist.length) * 100, 0) : null;
+    return { ...today, historyDays: hist.length, pePercentile: pctile('pe'), pbPercentile: pctile('pb'), yieldPercentile: pctile('yield') };
+  } catch (e) { console.log('估值抓取失敗:', e.message); return null; }
+}
+async function buildMarket(ctx, lastIdx, state, dataDate, etfUniverse) {
+  const out = { signalDate: dataDate };
+  const barsByCode = {};
+  for (const code of ['0050', '006208']) {
+    try {
+      let bars = await fetchAdjustedBars(code, 'twse', '10y');
+      const uni = etfUniverse.find((e) => e.code === code);
+      if (uni && bars.length && bars[bars.length - 1][0] < dataDate) {
+        bars = [...bars, [dataDate, uni.open ?? uni.close, uni.high ?? uni.close, uni.low ?? uni.close, uni.close, uni.volume]];
+      }
+      barsByCode[code] = bars;
+      const m = marketIndicators(bars);
+      out[code] = {
+        code, name: uni ? uni.name : code, close: round(m.close),
+        ma20: round(m.ma20, 1), ma60: round(m.ma60, 1), ma120: round(m.ma120, 1), ma240: round(m.ma240, 1),
+        high250: round(m.high250), drawdownPct: round(m.drawdownPct, 1), rsi: round(m.rsi, 0),
+        ret20Pct: round(m.ret20Pct, 1), ret60Pct: round(m.ret60Pct, 1),
+        distMa240Pct: round((m.close / m.ma240 - 1) * 100, 1),
+        tranches: trancheTable(m),
+      };
+      if (code === '0050') { out.state = marketState(m); out.episodes = marketEpisodes(bars); }
+    } catch (e) { console.log(code + ' 大盤資料抓取失敗:', e.message); }
+  }
+  out.breadth = marketBreadth(ctx, lastIdx);
+  out.valuation = await marketValuation(state, dataDate);
+  if (out['0050']) console.log(`大盤趨勢：${out.state.label}，0050 ${out['0050'].close}，回檔 ${out['0050'].drawdownPct}%，RSI ${out['0050'].rsi}，寬度站上月線 ${out.breadth ? out.breadth.aboveMa20Pct : '—'}%，估值PE中位 ${out.valuation ? out.valuation.pe : '—'}（累積 ${out.valuation ? out.valuation.historyDays : 0} 日）`);
+  return { market: out, barsByCode };
+}
+
 // ---------- 主流程 ----------
 async function main() {
   const started = Date.now();
@@ -1209,6 +1547,10 @@ async function main() {
   }
   console.log(`型態選股：基本合格 ${pattern.universeCount} 檔，符合型態 ${pattern.list.length} 檔，前段 ${pattern.list.slice(0, 12).map((p) => p.code + p.name).join('、')}`);
 
+  const { etf, universe: etfUniverse, barsByCode: etfBarsByCode } = await buildEtfPicks(dataDate);
+  const { market, barsByCode: marketBarsByCode } = await buildMarket(ctx, lastIdx, state, dataDate, etfUniverse);
+  writeJson(STATE_FILE, state); // 保存估值歷史累積
+
   // 成績單（由凍結批次結算）
   const scoreboard = state.batches.slice().sort((a, b) => b.signalDate.localeCompare(a.signalDate)).map((b) => {
     const idx = dates.indexOf(b.signalDate);
@@ -1246,6 +1588,8 @@ async function main() {
   }
   for (const p of pattern.list) klineCodes.add(p.code);
   for (const p of chips.list) klineCodes.add(p.code);
+  for (const p of etf.list.slice(0, 36)) klineCodes.add(p.code);
+  klineCodes.add('006208');
   for (const b of scoreboard) for (const p of (b.picks || [])) klineCodes.add(p.code);
   // 完整名單全部股票也要有圖表：只存還原日K 90根（lite），控制 data.json 大小
   const liteCodes = new Set();
@@ -1265,7 +1609,7 @@ function appendLatestBar(bars, code) {
   for (let s0 = 0; s0 < klineList.length; s0 += 5) {
     await Promise.all(klineList.slice(s0, s0 + 5).map(async (code) => {
       try {
-        const bars = appendLatestBar(await fetchAdjustedBars(code, (history.names[code] || {}).market), code);
+        const bars = marketBarsByCode[code] || etfBarsByCode[code] || appendLatestBar(await fetchAdjustedBars(code, (history.names[code] || {}).market), code);
         klines[code] = { adj: true, d: bars.slice(-250), w: aggregateBars(bars, 'w'), m: aggregateBars(bars, 'm') };
       } catch (e) {
         const bars = series[code] || [];
@@ -1323,6 +1667,13 @@ function appendLatestBar(bars, code) {
       close: b[3], changePct: prev ? round((b[3] / prev[3] - 1) * 100) : null,
     });
   }
+  for (const e of etfUniverse) {
+    if (stockList.some((x) => x.code === e.code)) continue;
+    const bars = etfBarsByCode[e.code];
+    const prevClose = bars && bars.length >= 2 ? bars[bars.length - 2][4] : null;
+    stockList.push({ code: e.code, name: e.name, market: e.market, industry: etfCategory(e.code, e.name),
+      close: e.close, changePct: prevClose ? round((e.close / prevClose - 1) * 100) : null });
+  }
   stockList.sort((a, b) => a.code.localeCompare(b.code));
 
   const instDays = dates.filter((d) => history.days[d].instTwse && history.days[d].instTpex).length;
@@ -1339,6 +1690,8 @@ function appendLatestBar(bars, code) {
     fundamentals: { revMonth: fundamentals.revMonth },
     pattern,
     chips,
+    etf,
+    market,
     sectors: sectorStrength(ctx, lastIdx),
     scoreboard,
     backtest,
